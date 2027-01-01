@@ -4,7 +4,7 @@ import type { EChartsOption } from 'echarts';
 import { Download, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import type { BacktestRun } from '../../core/types';
 import { fmtCurrency, fmtPct } from '../../core/format';
-import { EChartBox, exportChartImage, readCssVar } from '../EChartBox';
+import { EChartBox, exportChartImage, readChartTheme } from '../EChartBox';
 
 interface WealthDrawdownChartProps {
   run: BacktestRun;
@@ -53,15 +53,7 @@ export function WealthDrawdownChart({
 
   const option = useMemo<EChartsOption>(() => {
     void themeKey;
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const s1 = readCssVar('--ql-series-1', '#659CFA');
-    const sBench = readCssVar('--ql-series-bench', '#8D97A5');
-    const neg = readCssVar('--ql-negative', '#EF7078');
-    const pos = readCssVar('--ql-positive', '#39BC91');
+    const { textSec, gridLine, surface, border, textMain, s1, sBench, neg, pos } = readChartTheme();
 
     if (visible.length === 0) return {};
 

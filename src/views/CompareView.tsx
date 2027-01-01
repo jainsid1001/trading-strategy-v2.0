@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { EChartsOption } from 'echarts';
 import { fmtCurrency, fmtPct, fmtPp, fmtRatio } from '../core/format';
 import { diffStrategies } from '../core/parser';
-import { EChartBox, readCssVar } from '../components/EChartBox';
+import { EChartBox, readChartTheme, readCssVar } from '../components/EChartBox';
 import { useApp } from '../store/AppContext';
 
 const SERIES_VARS = ['--ql-series-1', '--ql-series-2', '--ql-series-3', '--ql-series-4'];
@@ -26,16 +26,12 @@ export function CompareView() {
   const overlayOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (selected.length === 0) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const sBench = readCssVar('--ql-series-bench', '#8D97A5');
+    const { textSec, gridLine, surface, border, textMain, sBench } = readChartTheme();
 
     const base = selected[0];
     const step = Math.max(1, Math.floor(base.daily.length / 450));
     const dates = base.daily.filter((_, i) => i % step === 0 || i === base.daily.length - 1).map((d) => d.date);
+    const benchByDate = new Map(base.daily.map((d) => [d.date, d.benchmarkTwrIndex]));
 
     const series: EChartsOption['series'] = [
       {
@@ -44,8 +40,8 @@ export function CompareView() {
         showSymbol: false,
         lineStyle: { color: sBench, width: 1.4, type: 'dashed' },
         data: dates.map((dt) => {
-          const pt = base.daily.find((d) => d.date === dt);
-          return pt ? Number((pt.benchmarkTwrIndex * 100).toFixed(2)) : null;
+          const v = benchByDate.get(dt);
+          return v !== undefined ? Number((v * 100).toFixed(2)) : null;
         }),
       },
       ...selected.map((run, idx) => {

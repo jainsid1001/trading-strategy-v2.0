@@ -70,6 +70,34 @@ export function readCssVar(name: string, fallback: string): string {
   return val || fallback;
 }
 
+export interface ChartTheme {
+  textSec: string;
+  gridLine: string;
+  surface: string;
+  border: string;
+  textMain: string;
+  s1: string;
+  sBench: string;
+  s3: string;
+  pos: string;
+  neg: string;
+}
+
+export function readChartTheme(): ChartTheme {
+  return {
+    textSec: readCssVar('--ql-text-secondary', '#A6AFBC'),
+    gridLine: readCssVar('--ql-grid-line', '#21262E'),
+    surface: readCssVar('--ql-surface', '#14171C'),
+    border: readCssVar('--ql-border', '#2A3039'),
+    textMain: readCssVar('--ql-text', '#ECEFF3'),
+    s1: readCssVar('--ql-series-1', '#659CFA'),
+    sBench: readCssVar('--ql-series-bench', '#8D97A5'),
+    s3: readCssVar('--ql-series-3', '#36B5A8'),
+    pos: readCssVar('--ql-positive', '#39BC91'),
+    neg: readCssVar('--ql-negative', '#EF7078'),
+  };
+}
+
 export function exportChartImage(chart: echarts.ECharts | null, filename: string, type: 'png' | 'svg' = 'png'): void {
   if (!chart) return;
   const url = chart.getDataURL({

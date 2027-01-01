@@ -4,7 +4,7 @@ import { computeStandardRollingSuite } from '../core/analytics';
 import { fmtCurrency, fmtDeltaColor, fmtInt, fmtPct, fmtPp, fmtRatio, fmtShares } from '../core/format';
 import { formatIndicatorLabel } from '../core/indicators';
 import { DataTable, type ColumnDef } from '../components/DataTable';
-import { EChartBox, readCssVar } from '../components/EChartBox';
+import { EChartBox, readChartTheme } from '../components/EChartBox';
 import { MonthlyHeatmap } from '../components/charts/HeatmapChart';
 import { useApp } from '../store/AppContext';
 import type { CashLedgerEntry, DrawdownEpisode, FillRecord, TradeRecord } from '../core/types';
@@ -30,13 +30,7 @@ export function AnalyticsView() {
   const rollingChartOpt = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRolling || !activeRolling.available) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const pos = readCssVar('--ql-positive', '#39BC91');
-    const neg = readCssVar('--ql-negative', '#EF7078');
+    const { textSec, gridLine, surface, border, textMain, pos, neg } = readChartTheme();
     return {
       animation: false,
       tooltip: {

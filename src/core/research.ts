@@ -18,8 +18,8 @@ import type {
  * Default: 10Y initial train, 2Y validation, 2Y step, comparing expanding vs rolling.
  */
 export function runWalkForward(
-  strategy: StrategyDefinition,
-  dataset: Dataset,
+  _strategy: StrategyDefinition,
+  _dataset: Dataset,
   baseRun: BacktestRun,
   opts?: { trainYears?: number; valYears?: number; stepYears?: number }
 ): {

@@ -6,7 +6,7 @@ import { HISTORICAL_POOL_END, HISTORICAL_POOL_START, PROTECTED_POOL_START, WORKS
 import { downloadText } from '../core/export';
 import { fmtCurrency, fmtDeltaColor, fmtPct, fmtPp, fmtRatio } from '../core/format';
 import { layoutExportSchema } from '../core/schemas';
-import { EChartBox, readCssVar } from '../components/EChartBox';
+import { EChartBox, readChartTheme } from '../components/EChartBox';
 import { MonthlyHeatmap } from '../components/charts/HeatmapChart';
 import { WealthDrawdownChart } from '../components/charts/WealthDrawdownChart';
 import { useApp } from '../store/AppContext';
@@ -39,13 +39,7 @@ export function OverviewView() {
   const annualOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRun || activeRun.annual.length === 0) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const s1 = readCssVar('--ql-series-1', '#659CFA');
-    const sBench = readCssVar('--ql-series-bench', '#8D97A5');
+    const { textSec, gridLine, surface, border, textMain, s1, sBench } = readChartTheme();
 
     return {
       animation: false,
@@ -91,12 +85,7 @@ export function OverviewView() {
   const relWealthOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRun || activeRun.daily.length === 0) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const s3 = readCssVar('--ql-series-3', '#36B5A8');
+    const { textSec, gridLine, surface, border, textMain, s3 } = readChartTheme();
 
     const step = Math.max(1, Math.floor(activeRun.daily.length / 400));
     const pts = activeRun.daily.filter((_, i) => i % step === 0 || i === activeRun.daily.length - 1);
@@ -148,13 +137,7 @@ export function OverviewView() {
     const suite = computeStandardRollingSuite(activeRun.monthly, 1);
     const r12 = suite.find((s) => s.horizonMonths === 12);
     if (!r12 || !r12.available) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const pos = readCssVar('--ql-positive', '#39BC91');
-    const neg = readCssVar('--ql-negative', '#EF7078');
+    const { textSec, gridLine, surface, border, textMain, pos, neg } = readChartTheme();
 
     return {
       animation: false,

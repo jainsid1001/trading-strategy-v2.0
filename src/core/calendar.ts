@@ -4,7 +4,7 @@ import type { ScheduleAnchor, ScheduleFrequency } from './types';
  * Generates deterministic weekday dates excluding major US equity market holidays
  * (simplified fixed + observed holidays for synthetic calendar).
  */
-export function isSyntheticUsHoliday(year: number, month: number, day: number, dow: number): boolean {
+export function isSyntheticUsHoliday(_year: number, month: number, day: number, dow: number): boolean {
   // month is 1..12, dow is 0(Sun)..6(Sat)
   // New Year's Day (Jan 1, observed)
   if (month === 1 && day === 1) return true;

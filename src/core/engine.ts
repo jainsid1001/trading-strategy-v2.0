@@ -665,13 +665,12 @@ export function runBacktest(
 
         if (ord.side === 'SELL') {
           const h = holdings.get(ord.symbol);
-          const avail = h ? h.shares : 0;
-          if (avail <= 1e-10) {
+          if (!h || h.shares <= 1e-10) {
             ord.status = 'rejected';
             ord.statusNote = 'No shares held to sell';
             continue;
           }
-          const sellShares = Math.min(avail, ord.requestedShares);
+          const sellShares = Math.min(h.shares, ord.requestedShares);
           const gross = sellShares * fillPrice;
           const fee = computeFee(gross, policy);
           const net = gross - fee;
@@ -681,8 +680,8 @@ export function runBacktest(
           let rem = sellShares;
           let removedCost = 0;
           const feePerShare = sellShares > 0 ? fee / sellShares : 0;
-          while (rem > 1e-10 && h!.lots.length > 0) {
-            const lot = h!.lots[0];
+          while (rem > 1e-10 && h.lots.length > 0) {
+            const lot = h.lots[0];
             const take = Math.min(rem, lot.shares);
             const entryGross = take * lot.entryPrice;
             const exitGross = take * fillPrice;
@@ -713,12 +712,12 @@ export function runBacktest(
             removedCost += entryGross + entryFee;
             lot.shares -= take;
             rem -= take;
-            if (lot.shares <= 1e-10) h!.lots.shift();
+            if (lot.shares <= 1e-10) h.lots.shift();
           }
 
-          h!.shares -= sellShares;
-          h!.totalCost = Math.max(0, h!.totalCost - removedCost);
-          if (h!.shares <= 1e-9) holdings.delete(ord.symbol);
+          h.shares -= sellShares;
+          h.totalCost = Math.max(0, h.totalCost - removedCost);
+          if (h.shares <= 1e-9) holdings.delete(ord.symbol);
 
           ord.status = Math.abs(sellShares - ord.requestedShares) > 1e-6 ? 'partial' : 'filled';
           fills.push({

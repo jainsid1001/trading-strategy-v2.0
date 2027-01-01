@@ -11,7 +11,7 @@ import {
 } from '../core/research';
 import { makeId } from '../core/rng';
 import type { ForwardTestRecord, MonteCarloConfig, MonteCarloResult, StressScenarioRow } from '../core/types';
-import { EChartBox, readCssVar } from '../components/EChartBox';
+import { EChartBox, readChartTheme } from '../components/EChartBox';
 import { useApp } from '../store/AppContext';
 
 export function ResearchView() {
@@ -67,13 +67,7 @@ export function ResearchView() {
   const mcChartOpt = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!mcResult) return {};
-    const textSec = readCssVar('--ql-text-secondary', '#A6AFBC');
-    const gridLine = readCssVar('--ql-grid-line', '#21262E');
-    const surface = readCssVar('--ql-surface', '#14171C');
-    const border = readCssVar('--ql-border', '#2A3039');
-    const textMain = readCssVar('--ql-text', '#ECEFF3');
-    const s1 = readCssVar('--ql-series-1', '#659CFA');
-    const sBench = readCssVar('--ql-series-bench', '#8D97A5');
+    const { textSec, gridLine, surface, border, textMain, s1, sBench } = readChartTheme();
 
     const yrs = mcResult.percentilesByYear.map((p) => `Y${p.year}`);
     return {
