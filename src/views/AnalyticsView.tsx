@@ -4,7 +4,7 @@ import { computeStandardRollingSuite } from '../core/analytics';
 import { fmtCurrency, fmtDeltaColor, fmtInt, fmtPct, fmtPp, fmtRatio, fmtShares } from '../core/format';
 import { formatIndicatorLabel } from '../core/indicators';
 import { DataTable, type ColumnDef } from '../components/DataTable';
-import { EChartBox, readChartTheme } from '../components/EChartBox';
+import { EChartBox, buildCrosshairConfig, readChartTheme } from '../components/EChartBox';
 import { MonthlyHeatmap } from '../components/charts/HeatmapChart';
 import { useApp } from '../store/AppContext';
 import type { CashLedgerEntry, DrawdownEpisode, FillRecord, TradeRecord } from '../core/types';
@@ -30,7 +30,9 @@ export function AnalyticsView() {
   const rollingChartOpt = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRolling || !activeRolling.available) return {};
-    const { textSec, gridLine, surface, border, textMain, pos, neg } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, pos, neg } = theme;
+    const crosshair = buildCrosshairConfig(theme);
     return {
       animation: false,
       tooltip: {
@@ -38,7 +40,9 @@ export function AnalyticsView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? `${v >= 0 ? '+' : ''}${v.toFixed(2)} ${activeRolling.isAnnualized ? 'pp/yr' : 'pp'}` : '—'),
       },
       grid: { left: 54, right: 16, top: 18, bottom: 28 },
@@ -51,6 +55,16 @@ export function AnalyticsView() {
       yAxis: {
         type: 'value',
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v)
+                ? `${v >= 0 ? '+' : ''}${v.toFixed(1)} ${activeRolling.isAnnualized ? 'pp/yr' : 'pp'}`
+                : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11, formatter: (v: number) => `${v}pp` },
       },
       series: [

@@ -6,7 +6,7 @@ import { HISTORICAL_POOL_END, HISTORICAL_POOL_START, PROTECTED_POOL_START, WORKS
 import { downloadText } from '../core/export';
 import { fmtCurrency, fmtDeltaColor, fmtPct, fmtPp, fmtRatio } from '../core/format';
 import { layoutExportSchema } from '../core/schemas';
-import { EChartBox, readChartTheme } from '../components/EChartBox';
+import { EChartBox, buildCrosshairConfig, readChartTheme } from '../components/EChartBox';
 import { MonthlyHeatmap } from '../components/charts/HeatmapChart';
 import { WealthDrawdownChart } from '../components/charts/WealthDrawdownChart';
 import { useApp } from '../store/AppContext';
@@ -39,7 +39,9 @@ export function OverviewView() {
   const annualOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRun || activeRun.annual.length === 0) return {};
-    const { textSec, gridLine, surface, border, textMain, s1, sBench } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, s1, sBench } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     return {
       animation: false,
@@ -48,7 +50,9 @@ export function OverviewView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? `${v.toFixed(2)}%` : '—'),
       },
       grid: { left: 48, right: 14, top: 18, bottom: 26 },
@@ -61,6 +65,14 @@ export function OverviewView() {
       yAxis: {
         type: 'value',
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(1)}%` : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11, formatter: (v: number) => `${v}%` },
       },
       series: [
@@ -85,7 +97,9 @@ export function OverviewView() {
   const relWealthOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!activeRun || activeRun.daily.length === 0) return {};
-    const { textSec, gridLine, surface, border, textMain, s3 } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, s3 } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     const step = Math.max(1, Math.floor(activeRun.daily.length / 400));
     const pts = activeRun.daily.filter((_, i) => i % step === 0 || i === activeRun.daily.length - 1);
@@ -96,7 +110,9 @@ export function OverviewView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? `${v.toFixed(3)}×` : '—'),
       },
       grid: { left: 48, right: 14, top: 18, bottom: 26 },
@@ -110,6 +126,14 @@ export function OverviewView() {
         type: 'value',
         scale: true,
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v) ? `${v.toFixed(2)}×` : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11, formatter: (v: number) => `${v.toFixed(2)}×` },
       },
       series: [
@@ -137,7 +161,9 @@ export function OverviewView() {
     const suite = computeStandardRollingSuite(activeRun.monthly, 1);
     const r12 = suite.find((s) => s.horizonMonths === 12);
     if (!r12 || !r12.available) return {};
-    const { textSec, gridLine, surface, border, textMain, pos, neg } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, pos, neg } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     return {
       animation: false,
@@ -146,7 +172,9 @@ export function OverviewView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? `${v >= 0 ? '+' : ''}${v.toFixed(2)} pp` : '—'),
       },
       grid: { left: 52, right: 14, top: 18, bottom: 26 },
@@ -159,6 +187,14 @@ export function OverviewView() {
       yAxis: {
         type: 'value',
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v) ? `${v >= 0 ? '+' : ''}${v.toFixed(1)} pp` : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11, formatter: (v: number) => `${v}pp` },
       },
       series: [

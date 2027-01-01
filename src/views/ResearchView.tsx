@@ -11,7 +11,7 @@ import {
 } from '../core/research';
 import { makeId } from '../core/rng';
 import type { ForwardTestRecord, MonteCarloConfig, MonteCarloResult, StressScenarioRow } from '../core/types';
-import { EChartBox, readChartTheme } from '../components/EChartBox';
+import { EChartBox, buildCrosshairConfig, readChartTheme } from '../components/EChartBox';
 import { useApp } from '../store/AppContext';
 
 export function ResearchView() {
@@ -67,7 +67,9 @@ export function ResearchView() {
   const mcChartOpt = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (!mcResult) return {};
-    const { textSec, gridLine, surface, border, textMain, s1, sBench } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, s1, sBench } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     const yrs = mcResult.percentilesByYear.map((p) => `Y${p.year}`);
     return {
@@ -77,7 +79,9 @@ export function ResearchView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? fmtCurrency(v, { compact: true }) : '—'),
       },
       grid: { left: 60, right: 16, top: 20, bottom: 28 },
@@ -85,6 +89,14 @@ export function ResearchView() {
       yAxis: {
         type: 'value',
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v) ? fmtCurrency(v, { compact: true, decimals: 1 }) : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11, formatter: (v: number) => fmtCurrency(v, { compact: true, decimals: 0 }) },
       },
       series: [

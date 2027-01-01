@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { EChartsOption } from 'echarts';
 import { fmtCurrency, fmtPct, fmtPp, fmtRatio } from '../core/format';
 import { diffStrategies } from '../core/parser';
-import { EChartBox, readChartTheme, readCssVar } from '../components/EChartBox';
+import { EChartBox, buildCrosshairConfig, readChartTheme, readCssVar } from '../components/EChartBox';
 import { useApp } from '../store/AppContext';
 
 const SERIES_VARS = ['--ql-series-1', '--ql-series-2', '--ql-series-3', '--ql-series-4'];
@@ -26,7 +26,9 @@ export function CompareView() {
   const overlayOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (selected.length === 0) return {};
-    const { textSec, gridLine, surface, border, textMain, sBench } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, sBench } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     const base = selected[0];
     const step = Math.max(1, Math.floor(base.daily.length / 450));
@@ -68,7 +70,9 @@ export function CompareView() {
         confine: true,
         backgroundColor: surface,
         borderColor: border,
+        borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12 },
+        axisPointer: crosshair,
         valueFormatter: (v) => (typeof v === 'number' ? v.toFixed(2) : '—'),
       },
       grid: { left: 52, right: 16, top: 20, bottom: 28 },
@@ -82,6 +86,14 @@ export function CompareView() {
         type: 'value',
         scale: true,
         splitLine: { lineStyle: { color: gridLine } },
+        axisPointer: {
+          label: {
+            formatter: (p) => {
+              const v = Number(p.value);
+              return Number.isFinite(v) ? v.toFixed(1) : '';
+            },
+          },
+        },
         axisLabel: { color: textSec, fontSize: 11 },
       },
       series,

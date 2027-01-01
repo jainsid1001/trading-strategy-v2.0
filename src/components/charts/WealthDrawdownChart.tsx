@@ -4,7 +4,7 @@ import type { EChartsOption } from 'echarts';
 import { Download, Maximize2, Minimize2, RotateCcw } from 'lucide-react';
 import type { BacktestRun } from '../../core/types';
 import { fmtCurrency, fmtPct } from '../../core/format';
-import { EChartBox, exportChartImage, readChartTheme } from '../EChartBox';
+import { EChartBox, buildCrosshairConfig, exportChartImage, readChartTheme } from '../EChartBox';
 
 interface WealthDrawdownChartProps {
   run: BacktestRun;
@@ -53,7 +53,9 @@ export function WealthDrawdownChart({
 
   const option = useMemo<EChartsOption>(() => {
     void themeKey;
-    const { textSec, gridLine, surface, border, textMain, s1, sBench, neg, pos } = readChartTheme();
+    const theme = readChartTheme();
+    const { textSec, gridLine, surface, border, textMain, s1, sBench, neg, pos } = theme;
+    const crosshair = buildCrosshairConfig(theme);
 
     if (visible.length === 0) return {};
 
@@ -94,7 +96,8 @@ export function WealthDrawdownChart({
       backgroundColor: 'transparent',
       axisPointer: {
         link: [{ xAxisIndex: 'all' }],
-        lineStyle: { color: textSec, width: 1, type: 'dashed' },
+        lineStyle: crosshair.lineStyle,
+        label: crosshair.label,
       },
       tooltip: {
         trigger: 'axis',
@@ -103,7 +106,7 @@ export function WealthDrawdownChart({
         borderColor: border,
         borderWidth: 1,
         textStyle: { color: textMain, fontSize: 12, fontFamily: 'Public Sans, sans-serif' },
-        axisPointer: { type: 'cross' },
+        axisPointer: crosshair,
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [];
           if (list.length === 0) return '';
@@ -146,6 +149,7 @@ export function WealthDrawdownChart({
           axisTick: { show: false },
           axisLabel: { show: false },
           splitLine: { show: false },
+          axisPointer: { label: { show: false } },
         },
         {
           type: 'category',
@@ -165,6 +169,17 @@ export function WealthDrawdownChart({
           axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { lineStyle: { color: gridLine, width: 1 } },
+          axisPointer: {
+            label: {
+              formatter: (p) => {
+                const v = Number(p.value);
+                if (!Number.isFinite(v)) return '';
+                return mode === 'dollar'
+                  ? fmtCurrency(v, { compact: true, decimals: 1 })
+                  : `${v >= 0 ? '+' : ''}${v.toFixed(1)}%`;
+              },
+            },
+          },
           axisLabel: {
             color: textSec,
             fontSize: 11,
@@ -181,6 +196,14 @@ export function WealthDrawdownChart({
           axisLine: { show: false },
           axisTick: { show: false },
           splitLine: { lineStyle: { color: gridLine, width: 1 } },
+          axisPointer: {
+            label: {
+              formatter: (p) => {
+                const v = Number(p.value);
+                return Number.isFinite(v) ? `${v.toFixed(1)}%` : '';
+              },
+            },
+          },
           axisLabel: {
             color: textSec,
             fontSize: 11,

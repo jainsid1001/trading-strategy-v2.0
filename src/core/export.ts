@@ -274,7 +274,8 @@ export function buildOfflineHtmlReport(run: BacktestRun): string {
   th,td{padding:6px 8px;border-bottom:1px solid var(--bd);text-align:right;}
   th:first-child,td:first-child{text-align:left;}
   th{color:var(--mu);font-weight:500;}
-  svg{width:100%;height:260px;display:block;background:var(--bg);border:1px solid var(--bd);border-radius:6px;}
+  svg{width:100%;height:260px;display:block;background:var(--bg);border:1px solid var(--bd);border-radius:6px;cursor:crosshair;}
+  .readout{font-family:ui-monospace,monospace;font-size:12px;color:var(--mu);min-height:18px;margin-top:6px;font-variant-numeric:tabular-nums;}
   .btn{background:var(--bg);color:var(--tx);border:1px solid var(--bd);border-radius:5px;padding:4px 10px;font-size:12px;cursor:pointer;}
   .pos{color:var(--pos);} .neg{color:var(--neg);}
 </style>
@@ -303,6 +304,7 @@ export function buildOfflineHtmlReport(run: BacktestRun): string {
       <button class="btn" id="toggleScale">Switch to Log Scale</button>
     </div>
     <svg id="chart" viewBox="0 0 1000 260" preserveAspectRatio="none"></svg>
+    <div id="readout" class="readout">Hover chart to inspect date, strategy, and benchmark values</div>
   </div>
   <div class="card">
     <h2>Strategy Rules</h2>
@@ -333,6 +335,10 @@ export function buildOfflineHtmlReport(run: BacktestRun): string {
 <script>
 const DATA = ${safeJson};
 let isLog = false;
+let chartState = null;
+function fmtUsd(v) {
+  return '$' + Math.round(v).toLocaleString('en-US');
+}
 function render() {
   const svg = document.getElementById('chart');
   const pts = DATA.series;
@@ -343,11 +349,46 @@ function render() {
   const min = Math.min(...vals), max = Math.max(...vals), span = (max - min) || 1;
   const x = (i) => P + (i / Math.max(1, pts.length - 1)) * (W - 2*P);
   const y = (v) => H - P - (((isLog ? Math.log10(Math.max(1, v)) : v) - min) / span) * (H - 2*P);
+  chartState = { W, H, P, x, y, pts };
   const pS = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(p.eq).toFixed(1)).join(' ');
   const pB = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(p.beq).toFixed(1)).join(' ');
-  svg.innerHTML = '<path d="' + pB + '" fill="none" stroke="#7D7D7D" stroke-width="1.6" stroke-dasharray="5,4"/>' +
-                  '<path d="' + pS + '" fill="none" stroke="#C79246" stroke-width="2.2"/>';
+  svg.innerHTML =
+    '<path d="' + pB + '" fill="none" stroke="#7D7D7D" stroke-width="1.6" stroke-dasharray="5,4"/>' +
+    '<path d="' + pS + '" fill="none" stroke="#C79246" stroke-width="2.2"/>' +
+    '<g id="xhair" visibility="hidden">' +
+      '<line id="xv" x1="0" x2="0" y1="0" y2="' + H + '" stroke="#7A7A7A" stroke-width="1" stroke-dasharray="4,3"/>' +
+      '<line id="xh" x1="0" x2="' + W + '" y1="0" y2="0" stroke="#7A7A7A" stroke-width="1" stroke-dasharray="4,3"/>' +
+      '<circle id="xdS" r="4" fill="#C79246" stroke="#1B1B1B" stroke-width="1.5"/>' +
+      '<circle id="xdB" r="3.5" fill="#7D7D7D" stroke="#1B1B1B" stroke-width="1.5"/>' +
+    '</g>';
 }
+const svgEl = document.getElementById('chart');
+const readoutEl = document.getElementById('readout');
+svgEl.addEventListener('mousemove', function(e) {
+  if (!chartState) return;
+  const r = svgEl.getBoundingClientRect();
+  const mx = ((e.clientX - r.left) / Math.max(1, r.width)) * chartState.W;
+  const my = ((e.clientY - r.top) / Math.max(1, r.height)) * chartState.H;
+  const frac = Math.max(0, Math.min(1, (mx - chartState.P) / (chartState.W - 2 * chartState.P)));
+  const idx = Math.round(frac * Math.max(0, chartState.pts.length - 1));
+  const pt = chartState.pts[idx];
+  const cx = chartState.x(idx), cyS = chartState.y(pt.eq), cyB = chartState.y(pt.beq);
+  document.getElementById('xhair').setAttribute('visibility', 'visible');
+  document.getElementById('xv').setAttribute('x1', cx);
+  document.getElementById('xv').setAttribute('x2', cx);
+  document.getElementById('xh').setAttribute('y1', Math.max(0, Math.min(chartState.H, my)));
+  document.getElementById('xh').setAttribute('y2', Math.max(0, Math.min(chartState.H, my)));
+  document.getElementById('xdS').setAttribute('cx', cx);
+  document.getElementById('xdS').setAttribute('cy', cyS);
+  document.getElementById('xdB').setAttribute('cx', cx);
+  document.getElementById('xdB').setAttribute('cy', cyB);
+  readoutEl.textContent = pt.d + '  ·  Strategy: ' + fmtUsd(pt.eq) + '  ·  ' + DATA.benchmark + ': ' + fmtUsd(pt.beq);
+});
+svgEl.addEventListener('mouseleave', function() {
+  const g = document.getElementById('xhair');
+  if (g) g.setAttribute('visibility', 'hidden');
+  readoutEl.textContent = 'Hover chart to inspect date, strategy, and benchmark values';
+});
 document.getElementById('toggleScale').onclick = function() {
   isLog = !isLog;
   this.textContent = isLog ? 'Switch to Linear Scale' : 'Switch to Log Scale';
