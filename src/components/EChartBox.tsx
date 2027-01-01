@@ -85,16 +85,16 @@ export interface ChartTheme {
 
 export function readChartTheme(): ChartTheme {
   return {
-    textSec: readCssVar('--ql-text-secondary', '#A6AFBC'),
-    gridLine: readCssVar('--ql-grid-line', '#21262E'),
-    surface: readCssVar('--ql-surface', '#14171C'),
-    border: readCssVar('--ql-border', '#2A3039'),
-    textMain: readCssVar('--ql-text', '#ECEFF3'),
-    s1: readCssVar('--ql-series-1', '#659CFA'),
-    sBench: readCssVar('--ql-series-bench', '#8D97A5'),
-    s3: readCssVar('--ql-series-3', '#36B5A8'),
-    pos: readCssVar('--ql-positive', '#39BC91'),
-    neg: readCssVar('--ql-negative', '#EF7078'),
+    textSec: readCssVar('--ql-text-secondary', '#9CA3AF'),
+    gridLine: readCssVar('--ql-grid-line', 'rgba(255, 255, 255, 0.055)'),
+    surface: readCssVar('--ql-surface', '#111318'),
+    border: readCssVar('--ql-border', 'rgba(255, 255, 255, 0.09)'),
+    textMain: readCssVar('--ql-text', '#F1F5F9'),
+    s1: readCssVar('--ql-series-1', '#5B93F5'),
+    sBench: readCssVar('--ql-series-bench', '#6B7280'),
+    s3: readCssVar('--ql-series-3', '#2DD4BF'),
+    pos: readCssVar('--ql-positive', '#34D399'),
+    neg: readCssVar('--ql-negative', '#F87171'),
   };
 }
 

@@ -429,20 +429,20 @@ export function OverviewView() {
                 <section
                   key={w.id}
                   aria-label="Full-run summary metrics"
-                  className={`${spanCls} grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px bg-[var(--ql-border)] border border-[var(--ql-border)] rounded-[8px] overflow-hidden`}
+                  className={`${spanCls} grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-px bg-[var(--ql-border)] border border-[var(--ql-border)] rounded-[10px] overflow-hidden shadow-[var(--ql-shadow-sm)]`}
                 >
                   {kpis.map((k) => (
                     <button
                       key={k.key}
                       type="button"
                       onClick={() => inspectMetric(k.key)}
-                      className="text-left bg-[var(--ql-surface)] hover:bg-[var(--ql-raised)] transition-colors px-3.5 py-3 flex flex-col justify-between min-w-0"
+                      className="text-left bg-[var(--ql-surface)] hover:bg-[var(--ql-raised)]/80 transition-colors px-4 py-3.5 flex flex-col justify-between min-w-0"
                     >
-                      <span className="text-[12px] text-[var(--ql-text-secondary)] truncate">{k.label}</span>
-                      <span className="font-display text-[22px] lg:text-[24px] font-semibold text-[var(--ql-text)] tabular-nums leading-tight mt-1 truncate">
+                      <span className="text-[12px] font-medium text-[var(--ql-text-muted)] truncate">{k.label}</span>
+                      <span className="font-display text-[22px] lg:text-[24px] font-semibold tracking-[-0.025em] text-[var(--ql-text)] tabular-nums leading-tight mt-1.5 truncate">
                         {k.value}
                       </span>
-                      <div className="flex flex-col gap-0.5 text-[11px] tabular-nums mt-1.5 min-w-0">
+                      <div className="flex flex-col gap-0.5 text-[11px] tabular-nums mt-2 min-w-0">
                         <span className={`font-medium truncate ${k.deltaCls}`}>{k.delta}</span>
                         <span className="text-[var(--ql-text-muted)] truncate">{k.sub}</span>
                       </div>
@@ -468,8 +468,8 @@ export function OverviewView() {
 
             if (w.type === 'summary_note') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] px-4 py-3 text-[13px] text-[var(--ql-text-secondary)] flex flex-wrap items-center justify-between gap-3`}>
-                  <div className="space-y-0.5 max-w-4xl">
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] px-4 py-3.5 text-[13px] text-[var(--ql-text-secondary)] flex flex-col sm:flex-row sm:items-center justify-between gap-3`}>
+                  <div className="leading-relaxed min-w-0 flex-1">
                     <span className="text-[var(--ql-text)] font-medium">Run Summary ({activeRun.provenance.startDate} → {activeRun.provenance.endDate}): </span>
                     <span>
                       Incremental wealth vs {bench} was{' '}
@@ -485,7 +485,7 @@ export function OverviewView() {
                         : 'Historical results do not guarantee future performance.'}
                     </span>
                   </div>
-                  <button type="button" onClick={() => setRoute('trust')} className="ql-btn ql-btn-xs">
+                  <button type="button" onClick={() => setRoute('trust')} className="ql-btn ql-btn-sm">
                     Open Can I Trust This?
                   </button>
                 </section>
@@ -494,7 +494,7 @@ export function OverviewView() {
 
             if (w.type === 'annual_bars') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] overflow-hidden`}>
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] overflow-hidden`}>
                   <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex items-center justify-between">
                     <h3 className="text-[14px] font-semibold text-[var(--ql-text)]">Annual Returns (%)</h3>
                     <span className="text-[11px] text-[var(--ql-text-muted)]">* denotes partial year</span>
@@ -508,7 +508,7 @@ export function OverviewView() {
 
             if (w.type === 'relative_wealth') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] overflow-hidden`}>
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] overflow-hidden`}>
                   <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex items-center justify-between">
                     <h3 className="text-[14px] font-semibold text-[var(--ql-text)]">Relative Wealth vs {bench}</h3>
                     <span className="text-[11px] text-[var(--ql-text-muted)]">Rising = outperforming</span>
@@ -522,21 +522,21 @@ export function OverviewView() {
 
             if (w.type === 'monthly_heatmap') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] overflow-hidden`}>
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] overflow-hidden`}>
                   <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex items-center justify-between gap-2">
                     <h3 className="text-[14px] font-semibold text-[var(--ql-text)]">Monthly Returns Heatmap</h3>
-                    <div className="flex items-center bg-[var(--ql-canvas)] border border-[var(--ql-border)] rounded-[5px] p-0.5 text-[11px]">
+                    <div className="flex items-center bg-[var(--ql-raised)] rounded-[6px] p-0.5 text-[11px]">
                       <button
                         type="button"
                         onClick={() => setHeatmapMode('strategy')}
-                        className={`px-2 py-0.5 rounded-[4px] ${heatmapMode === 'strategy' ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+                        className={`px-2 py-0.5 rounded-[4px] transition-colors ${heatmapMode === 'strategy' ? 'bg-[var(--ql-surface)] text-[var(--ql-text)] font-medium shadow-xs' : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'}`}
                       >
                         Strategy
                       </button>
                       <button
                         type="button"
                         onClick={() => setHeatmapMode('excess')}
-                        className={`px-2 py-0.5 rounded-[4px] ${heatmapMode === 'excess' ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+                        className={`px-2 py-0.5 rounded-[4px] transition-colors ${heatmapMode === 'excess' ? 'bg-[var(--ql-surface)] text-[var(--ql-text)] font-medium shadow-xs' : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'}`}
                       >
                         Excess vs {bench}
                       </button>
@@ -559,7 +559,7 @@ export function OverviewView() {
 
             if (w.type === 'rolling_excess') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] overflow-hidden`}>
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] overflow-hidden`}>
                   <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex items-center justify-between">
                     <h3 className="text-[14px] font-semibold text-[var(--ql-text)]">Rolling 12-Month Excess (pp)</h3>
                     <button type="button" onClick={() => setRoute('rolling')} className="text-[11px] text-[var(--ql-accent)] hover:underline">
@@ -575,7 +575,7 @@ export function OverviewView() {
 
             if (w.type === 'recent_trades') {
               return (
-                <section key={w.id} className={`${spanCls} ql-surface rounded-[8px] overflow-hidden`}>
+                <section key={w.id} className={`${spanCls} ql-surface rounded-[10px] overflow-hidden`}>
                   <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex items-center justify-between">
                     <h3 className="text-[14px] font-semibold text-[var(--ql-text)]">Recent Closed Trades</h3>
                     <button type="button" onClick={() => setRoute('trades')} className="text-[11px] text-[var(--ql-accent)] hover:underline">

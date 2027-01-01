@@ -74,16 +74,16 @@ function WorkstationShell() {
         <CommandBar />
 
         {showPracticeBanner && (
-          <div className="px-4 py-1 bg-[var(--ql-caution-soft)] border-b border-[var(--ql-border)] text-[12px] text-[var(--ql-caution)] flex items-center justify-between gap-2 shrink-0">
-            <span>{PRACTICE_BANNER}</span>
-            <span className="hidden sm:inline text-[11px] opacity-85">
+          <div className="px-4 lg:px-6 py-1.5 bg-[var(--ql-sidebar)] border-b border-[var(--ql-border)] text-[12px] flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[var(--ql-caution)] font-medium">{PRACTICE_BANNER}</span>
+            <span className="hidden sm:inline text-[11px] text-[var(--ql-text-muted)]">
               Excluded from real research trial budgets
             </span>
           </div>
         )}
 
         {activeJob && (
-          <div className="px-4 py-1.5 bg-[var(--ql-accent-soft)] border-b border-[var(--ql-border)] text-[12px] flex items-center justify-between gap-3 shrink-0 no-print">
+          <div className="px-4 lg:px-6 py-1.5 bg-[var(--ql-accent-soft)] border-b border-[var(--ql-border)] text-[12px] flex items-center justify-between gap-3 shrink-0 no-print">
             <span>
               <strong>{activeJob.label}</strong> — {activeJob.stage}
             </span>
@@ -92,7 +92,7 @@ function WorkstationShell() {
         )}
 
         {runError && (
-          <div className="px-4 py-2 bg-[var(--ql-negative-soft)] border-b border-[var(--ql-negative)] text-[12px] text-[var(--ql-text)] flex items-center justify-between gap-3 shrink-0 no-print">
+          <div className="px-4 lg:px-6 py-2 bg-[var(--ql-negative-soft)] border-b border-[var(--ql-negative)] text-[12px] text-[var(--ql-text)] flex items-center justify-between gap-3 shrink-0 no-print">
             <span>{runError}</span>
             <button type="button" onClick={clearRunError} aria-label="Dismiss error">
               <X className="w-3.5 h-3.5" />
@@ -101,7 +101,7 @@ function WorkstationShell() {
         )}
 
         <div className="flex-1 flex min-h-0 overflow-hidden">
-          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-5 min-w-0">
+          <main className="flex-1 overflow-y-auto overflow-x-hidden p-4 lg:p-6 min-w-0">
             {renderView()}
           </main>
           <Inspector />

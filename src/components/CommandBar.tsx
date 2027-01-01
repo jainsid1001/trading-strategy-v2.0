@@ -48,7 +48,7 @@ export function CommandBar() {
   };
 
   return (
-    <header className="h-[56px] px-3 lg:px-4 flex items-center justify-between gap-2 bg-[var(--ql-surface)] border-b border-[var(--ql-border)] shrink-0 no-print">
+    <header className="h-[52px] px-3 lg:px-5 flex items-center justify-between gap-2 bg-[var(--ql-surface)] border-b border-[var(--ql-border)] shrink-0 no-print">
       <div className="flex items-center gap-2 min-w-0 flex-1">
         <button
           type="button"
@@ -64,7 +64,7 @@ export function CommandBar() {
           aria-label="Active strategy"
           value={activeStrategy?.id ?? ''}
           onChange={(e) => selectStrategy(e.target.value)}
-          className="ql-input text-[12px] min-w-0 flex-1 sm:flex-none max-w-full sm:max-w-[200px] truncate"
+          className="ql-input text-[12px] font-medium bg-[var(--ql-surface)] min-w-0 flex-1 sm:flex-none max-w-full sm:max-w-[220px] truncate"
         >
           {workspaceStrategies.length === 0 ? (
             <option value="">No strategies</option>
@@ -83,7 +83,7 @@ export function CommandBar() {
           aria-label="Active run"
           value={activeRun?.id ?? ''}
           onChange={(e) => selectRun(e.target.value)}
-          className="hidden sm:block ql-input text-[12px] max-w-[210px] truncate"
+          className="hidden sm:block ql-input text-[12px] bg-[var(--ql-surface)] max-w-[220px] truncate"
         >
           {workspaceRuns.length === 0 ? (
             <option value="">No saved runs</option>
@@ -97,7 +97,7 @@ export function CommandBar() {
         </select>
 
         {/* Benchmark & range metadata (quiet unboxed text) */}
-        <div className="hidden xl:flex items-center gap-2 text-[12px] text-[var(--ql-text-secondary)] truncate pl-1">
+        <div className="hidden xl:flex items-center gap-2 text-[12px] text-[var(--ql-text-muted)] truncate pl-1.5">
           <span className="font-mono-id whitespace-nowrap">
             vs {draftStrategy?.benchmarkSymbol ?? activeRun?.strategySnapshot.benchmarkSymbol ?? '—'}
           </span>
@@ -123,7 +123,7 @@ export function CommandBar() {
       </div>
 
       {/* Right actions */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-1 shrink-0">
         <button
           type="button"
           onClick={() => setPaletteOpen(true)}
@@ -139,7 +139,7 @@ export function CommandBar() {
             type="button"
             onClick={() => setCustomizeMode(!customizeMode)}
             className={`hidden sm:inline-flex ql-btn ql-btn-sm ${
-              customizeMode ? 'border-[var(--ql-accent)] text-[var(--ql-accent)]' : ''
+              customizeMode ? 'border-[var(--ql-accent)] text-[var(--ql-accent)]' : 'ql-btn-ghost'
             }`}
           >
             <LayoutGrid className="w-3.5 h-3.5" />
@@ -151,12 +151,14 @@ export function CommandBar() {
           type="button"
           onClick={handleQuickExport}
           disabled={!activeRun}
-          className="hidden sm:inline-flex ql-btn ql-btn-sm"
+          className="hidden sm:inline-flex ql-btn ql-btn-sm ql-btn-ghost"
           aria-label="Export offline HTML report"
         >
           <Download className="w-3.5 h-3.5" />
           <span className="hidden md:inline">Export</span>
         </button>
+
+        <div className="hidden sm:block w-px h-4 bg-[var(--ql-border)] mx-1" aria-hidden="true" />
 
         <button
           type="button"

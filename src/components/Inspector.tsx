@@ -57,8 +57,8 @@ export function Inspector() {
       className="hidden lg:flex flex-col w-[320px] shrink-0 h-full bg-[var(--ql-surface)] border-l border-[var(--ql-border)] no-print"
     >
       {/* Tab bar */}
-      <div className="h-[40px] px-2 flex items-center justify-between border-b border-[var(--ql-border)] shrink-0">
-        <div className="flex items-center gap-0.5" role="tablist">
+      <div className="h-[44px] px-3 flex items-center justify-between border-b border-[var(--ql-border)] shrink-0">
+        <div className="flex items-center gap-4 h-full" role="tablist">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -66,10 +66,10 @@ export function Inspector() {
               role="tab"
               aria-selected={inspector.tab === t.id}
               onClick={() => setInspector({ tab: t.id })}
-              className={`px-2 py-1 text-[12px] rounded-[4px] transition-colors whitespace-nowrap ${
+              className={`h-full relative inline-flex items-center text-[12px] transition-colors whitespace-nowrap border-b-2 -mb-px ${
                 inspector.tab === t.id
-                  ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium'
-                  : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'
+                  ? 'border-[var(--ql-accent)] text-[var(--ql-text)] font-medium'
+                  : 'border-transparent text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'
               }`}
             >
               {t.label}
@@ -87,7 +87,7 @@ export function Inspector() {
       </div>
 
       {/* Body */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-4 text-[13px]">
+      <div className="flex-1 overflow-y-auto p-4 space-y-5 text-[13px]">
         {inspector.tab === 'rule' && draftStrategy && (
           <>
             <div>

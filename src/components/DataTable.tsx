@@ -153,11 +153,11 @@ export function DataTable<T>({
       )}
 
       <div
-        className="w-full overflow-auto border border-[var(--ql-border)] rounded-[6px] bg-[var(--ql-surface)]"
+        className="w-full overflow-auto border border-[var(--ql-border)] rounded-[8px] bg-[var(--ql-surface)] shadow-[var(--ql-shadow-sm)]"
         style={{ maxHeight }}
       >
         <table className="w-full text-left border-collapse">
-          <thead className="sticky top-0 z-10 bg-[var(--ql-raised)] border-b border-[var(--ql-border)]">
+          <thead className="sticky top-0 z-10 bg-[var(--ql-sidebar)] border-b border-[var(--ql-border)]">
             <tr>
               {columns.map((col) => {
                 const alignCls =
@@ -167,7 +167,7 @@ export function DataTable<T>({
                   <th
                     key={col.key}
                     style={{ width: col.width }}
-                    className={`${pad} font-medium text-[var(--ql-text-secondary)] whitespace-nowrap select-none ${alignCls}`}
+                    className={`${pad} text-[11px] font-medium text-[var(--ql-text-muted)] whitespace-nowrap select-none ${alignCls}`}
                   >
                     {canSort ? (
                       <button
@@ -214,7 +214,7 @@ export function DataTable<T>({
                       return (
                         <td
                           key={col.key}
-                          className={`${pad} ${alignCls} ${col.mono ? 'font-mono-id' : 'tabular-nums'} align-middle`}
+                          className={`${pad} ${alignCls} ${col.mono ? 'font-mono-id whitespace-nowrap' : 'tabular-nums'} align-middle`}
                         >
                           {col.render(row)}
                         </td>

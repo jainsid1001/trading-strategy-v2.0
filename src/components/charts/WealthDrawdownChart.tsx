@@ -210,6 +210,19 @@ export function WealthDrawdownChart({
           sampling: 'lttb',
           lineStyle: { color: s1, width: 2 },
           itemStyle: { color: s1 },
+          areaStyle: {
+            color: {
+              type: 'linear',
+              x: 0,
+              y: 0,
+              x2: 0,
+              y2: 1,
+              colorStops: [
+                { offset: 0, color: `${s1}28` },
+                { offset: 1, color: `${s1}00` },
+              ],
+            },
+          },
           markPoint: showTrades ? { data: markPoints, label: { show: false } } : undefined,
         },
         {
@@ -243,42 +256,42 @@ export function WealthDrawdownChart({
 
   const wrapperCls = fullscreen
     ? 'fixed inset-0 z-50 bg-[var(--ql-canvas)] p-5 flex flex-col'
-    : 'ql-surface rounded-[8px] flex flex-col';
+    : 'ql-surface rounded-[10px] flex flex-col';
 
   return (
     <div className={wrapperCls}>
-      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-[var(--ql-border)]">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-[var(--ql-border)]">
         <div className="flex flex-wrap items-center gap-3 min-w-0">
-          <h2 className="text-[14px] font-semibold text-[var(--ql-text)] whitespace-nowrap">
+          <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--ql-text)] whitespace-nowrap">
             Portfolio Wealth & Drawdown
           </h2>
-          <div className="flex items-center gap-3 text-xs text-[var(--ql-text-secondary)]">
+          <div className="flex items-center gap-3 text-[12px] text-[var(--ql-text-muted)]">
             <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-block w-3.5 h-0.5 bg-[var(--ql-series-1)]" />
+              <span className="inline-block w-3 h-[2px] rounded-full bg-[var(--ql-series-1)]" />
               Strategy
             </span>
             <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-              <span className="inline-block w-3.5 h-0 border-t-[1.5px] border-dashed border-[var(--ql-series-bench)]" />
+              <span className="inline-block w-3 h-0 border-t-[1.5px] border-dashed border-[var(--ql-series-bench)]" />
               {run.strategySnapshot.benchmarkSymbol}
             </span>
           </div>
           {preset !== 'MAX' && (
-            <span className="text-xs text-[var(--ql-text-muted)] whitespace-nowrap">
+            <span className="text-[11px] text-[var(--ql-text-muted)] whitespace-nowrap">
               · View window: {preset} (full-run metrics unchanged)
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center bg-[var(--ql-canvas)] border border-[var(--ql-border)] rounded-[6px] p-0.5">
+          <div className="flex items-center bg-[var(--ql-raised)] rounded-[6px] p-0.5">
             {PERIOD_PRESETS.map((p) => (
               <button
                 key={p}
                 type="button"
                 onClick={() => setPreset(p)}
-                className={`px-1.5 py-0.5 text-[11px] rounded-[4px] whitespace-nowrap transition-colors ${
+                className={`px-2 py-0.5 text-[11px] rounded-[4px] whitespace-nowrap transition-colors ${
                   preset === p
-                    ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium'
+                    ? 'bg-[var(--ql-surface)] text-[var(--ql-text)] font-medium shadow-xs'
                     : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'
                 }`}
               >
@@ -287,11 +300,11 @@ export function WealthDrawdownChart({
             ))}
           </div>
 
-          <div className="flex items-center bg-[var(--ql-canvas)] border border-[var(--ql-border)] rounded-[6px] p-0.5">
+          <div className="flex items-center bg-[var(--ql-raised)] rounded-[6px] p-0.5">
             <button
               type="button"
               onClick={() => setMode('dollar')}
-              className={`px-2 py-0.5 text-[11px] rounded-[4px] ${mode === 'dollar' ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+              className={`px-2 py-0.5 text-[11px] rounded-[4px] transition-colors ${mode === 'dollar' ? 'bg-[var(--ql-surface)] text-[var(--ql-text)] font-medium shadow-xs' : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'}`}
             >
               $
             </button>
@@ -301,7 +314,7 @@ export function WealthDrawdownChart({
                 setMode('pct');
                 setScale('linear');
               }}
-              className={`px-2 py-0.5 text-[11px] rounded-[4px] ${mode === 'pct' ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+              className={`px-2 py-0.5 text-[11px] rounded-[4px] transition-colors ${mode === 'pct' ? 'bg-[var(--ql-surface)] text-[var(--ql-text)] font-medium shadow-xs' : 'text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'}`}
             >
               %
             </button>
@@ -311,7 +324,7 @@ export function WealthDrawdownChart({
             <button
               type="button"
               onClick={() => setScale((s) => (s === 'linear' ? 'log' : 'linear'))}
-              className="ql-btn ql-btn-xs"
+              className="ql-btn ql-btn-xs ql-btn-ghost"
               aria-label="Toggle linear or logarithmic scale"
             >
               {scale === 'linear' ? 'Linear' : 'Log'}
@@ -321,7 +334,7 @@ export function WealthDrawdownChart({
           <button
             type="button"
             onClick={() => setShowTrades((v) => !v)}
-            className={`ql-btn ql-btn-xs ${showTrades ? 'border-[var(--ql-accent)] text-[var(--ql-accent)]' : ''}`}
+            className={`ql-btn ql-btn-xs ${showTrades ? 'border-[var(--ql-accent)] text-[var(--ql-accent)]' : 'ql-btn-ghost'}`}
           >
             Trades
           </button>
