@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { GoogleGenAI } from '@google/genai';
+import { z } from 'zod';
 import { HISTORICAL_POOL_END, HISTORICAL_POOL_START, PROTECTED_POOL_START } from './src/core/constants';
 import { geminiParseRequestSchema, providerFetchRequestSchema } from './src/core/schemas';
 
@@ -405,6 +406,146 @@ async function startServer() {
         error: `Gemini parser unavailable: ${msg}`,
       });
     }
+  });
+
+  // Batch Yahoo Finance fetcher for on-demand S&P 500 / Nasdaq-100 / DJIA historical stock loading
+  // Strictly bounded to [HISTORICAL_POOL_START, HISTORICAL_POOL_END] and capped at 25 symbols/request.
+  const batchFetchSchema = z.object({
+    symbols: z.array(z.string().trim().min(1).max(12)).min(1).max(25),
+    startDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(HISTORICAL_POOL_START),
+    endDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).default(HISTORICAL_POOL_END),
+  });
+
+  app.post('/api/market-data/fetch-symbols', async (req, res) => {
+    const parsed = batchFetchSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Invalid symbol batch request (1–25 tickers, YYYY-MM-DD dates).' });
+      return;
+    }
+    const { symbols } = parsed.data;
+    const startDate = parsed.data.startDate < HISTORICAL_POOL_START ? HISTORICAL_POOL_START : parsed.data.startDate;
+    const endDate = parsed.data.endDate > HISTORICAL_POOL_END ? HISTORICAL_POOL_END : parsed.data.endDate;
+    const period1 = Math.floor(new Date(`${startDate}T00:00:00Z`).getTime() / 1000) - 86400;
+    const period2 = Math.floor(new Date(`${endDate}T00:00:00Z`).getTime() / 1000) + 2 * 86400;
+
+    const round = (n: number, dp = 3) => Math.round(n * 10 ** dp) / 10 ** dp;
+    const instruments: Record<string, unknown> = {};
+    const missing: Array<{ symbol: string; reason: string }> = [];
+
+    for (const rawSym of symbols) {
+      const sym = rawSym.toUpperCase().replace(/[^A-Z0-9.\-]/g, '');
+      if (!sym) continue;
+      // Yahoo Finance uses hyphens instead of dots (e.g. BRK.B -> BRK-B)
+      const yahooSym = sym.replace(/\./g, '-');
+      try {
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?period1=${period1}&period2=${period2}&interval=1d&events=div,splits`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 10000);
+        const resp = await fetch(url, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (compatible; QUANTLAB-Research/1.0)' },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (!resp.ok) {
+          missing.push({ symbol: sym, reason: `HTTP ${resp.status} (delisted or unavailable on Yahoo Finance)` });
+          continue;
+        }
+        const json = (await resp.json()) as {
+          chart?: {
+            result?: Array<{
+              timestamp?: number[];
+              indicators?: {
+                quote?: Array<{ open?: number[]; high?: number[]; low?: number[]; close?: number[]; volume?: number[] }>;
+                adjclose?: Array<{ adjclose?: number[] }>;
+              };
+              events?: {
+                dividends?: Record<string, { date: number; amount: number }>;
+                splits?: Record<string, { date: number; numerator: number; denominator: number }>;
+              };
+              meta?: { longName?: string; shortName?: string; exchangeName?: string };
+            }>;
+          };
+        };
+        const result = json.chart?.result?.[0];
+        const ts = result?.timestamp ?? [];
+        const quote = result?.indicators?.quote?.[0] ?? {};
+        const adjArr = result?.indicators?.adjclose?.[0]?.adjclose ?? [];
+        const seen = new Set<string>();
+        const bars: Array<{ date: string; open: number; high: number; low: number; close: number; volume: number; adjClose?: number }> = [];
+
+        for (let i = 0; i < ts.length; i++) {
+          const date = new Date(ts[i] * 1000).toISOString().slice(0, 10);
+          if (date < startDate || date > endDate || date >= PROTECTED_POOL_START || seen.has(date)) continue;
+          let o = Number(quote.open?.[i]);
+          let h = Number(quote.high?.[i]);
+          let l = Number(quote.low?.[i]);
+          let c = Number(quote.close?.[i]);
+          const v = Math.max(0, Math.round(Number(quote.volume?.[i] ?? 0)));
+          const adj = Number(adjArr[i]);
+          if (![o, h, l, c].every((x) => Number.isFinite(x) && x > 0)) continue;
+          h = Math.max(h, o, c);
+          l = Math.min(l, o, c);
+          if (h < l) h = l;
+          seen.add(date);
+          const bar: { date: string; open: number; high: number; low: number; close: number; volume: number; adjClose?: number } = {
+            date,
+            open: round(o),
+            high: round(h),
+            low: round(l),
+            close: round(c),
+            volume: v,
+          };
+          if (Number.isFinite(adj) && adj > 0) bar.adjClose = round(adj);
+          bars.push(bar);
+        }
+        bars.sort((a, b) => a.date.localeCompare(b.date));
+        if (bars.length === 0) {
+          missing.push({ symbol: sym, reason: `No bars in ${startDate}..${endDate}` });
+          continue;
+        }
+        const dividends = Object.values(result?.events?.dividends ?? {})
+          .map((d) => {
+            const exDate = new Date(d.date * 1000).toISOString().slice(0, 10);
+            const payDate = new Date(d.date * 1000 + 3 * 86400 * 1000).toISOString().slice(0, 10);
+            const amount = Number(d.amount);
+            if (exDate < startDate || exDate > endDate || exDate >= PROTECTED_POOL_START || !Number.isFinite(amount) || amount <= 0) return null;
+            return { symbol: sym, exDate, payDate, amount: round(amount, 4), currency: 'USD' };
+          })
+          .filter(Boolean);
+        const splits = Object.values(result?.events?.splits ?? {})
+          .map((s) => {
+            const exDate = new Date(s.date * 1000).toISOString().slice(0, 10);
+            const ratio = s.denominator > 0 ? s.numerator / s.denominator : 0;
+            if (exDate < startDate || exDate > endDate || exDate >= PROTECTED_POOL_START || !Number.isFinite(ratio) || ratio <= 0 || ratio === 1) return null;
+            return { symbol: sym, exDate, ratio: round(ratio, 5) };
+          })
+          .filter(Boolean);
+
+        instruments[sym] = {
+          symbol: sym,
+          name: result?.meta?.shortName || result?.meta?.longName || sym,
+          assetClass: 'equity',
+          currency: 'USD',
+          exchange: result?.meta?.exchangeName || 'US',
+          tradable: true,
+          sector: 'Yahoo Finance (Research Pool)',
+          bars,
+          dividends,
+          splits,
+        };
+      } catch (err) {
+        missing.push({ symbol: sym, reason: err instanceof Error ? err.message : 'Fetch error' });
+      }
+    }
+
+    res.json({
+      provider: 'Yahoo Finance',
+      boundaryApplied: endDate,
+      retrievedAt: new Date().toISOString(),
+      loadedCount: Object.keys(instruments).length,
+      missing,
+      instruments,
+    });
   });
 
   if (!IS_PROD) {

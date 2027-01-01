@@ -17,6 +17,13 @@ import { computeStrategyCacheKey, runBacktest } from './engine';
 import { evaluateIndicatorAt, INDICATOR_LIST } from './indicators';
 import { buildParsedResultFromGemini, diffStrategies, parseEnglishStrategy } from './parser';
 import { buildOfflineHtmlReport } from './export';
+import {
+  buildDjiaStockDataset,
+  getPitCoverageReport,
+  getPitMembersOnDate,
+  type CompactDjiaDatasetFile,
+  type PitMembershipFile,
+} from './membership';
 import { buildRealMarketDataset, type CompactMarketDatasetFile } from './realMarketData';
 import { runMonteCarlo, runPairedBlockBootstrap } from './research';
 import { canonicalJson, syncHash } from './rng';
@@ -437,4 +444,56 @@ test('Bundled real ETF dataset respects holdout boundary, OHLC invariants, and s
     `Unexpected equity spike across EEM split: ${eemRun.metrics.endingWealth}`
   );
 });
+
+test('Point-in-time membership (DJIA, S&P 500, Nasdaq-100) prevents look-ahead leakage and passes DJIA backtest accounting', () => {
+  const pitPath = path.resolve(process.cwd(), 'public', 'data', 'pit_membership.json');
+  const pit = JSON.parse(fs.readFileSync(pitPath, 'utf8')) as PitMembershipFile;
+
+  // Exact DJIA 30 counts across the entire 1995-2016 pool
+  for (const dt of ['1995-01-03', '1998-01-02', '2008-10-01', '2016-12-14']) {
+    assert.equal(getPitMembersOnDate(pit, 'DJIA', dt).length, 30, `Expected 30 DJIA members on ${dt}`);
+  }
+  const djia1995 = new Set(getPitMembersOnDate(pit, 'DJIA', '1995-01-03').map((m) => m.ticker));
+  const djia2014 = new Set(getPitMembersOnDate(pit, 'DJIA', '2014-12-31').map((m) => m.ticker));
+  const djia2015 = new Set(getPitMembersOnDate(pit, 'DJIA', '2015-03-20').map((m) => m.ticker));
+  assert.ok(djia1995.has('BS') && djia1995.has('EK') && !djia1995.has('AAPL'));
+  assert.ok(!djia2014.has('AAPL') && djia2015.has('AAPL'));
+
+  // S&P 500 starts 1996-01-02 and includes delisted historical names (e.g. LEH on 2008-09-12)
+  assert.equal(getPitMembersOnDate(pit, 'SP500', '1996-01-02').length, 500);
+  const spLeh = new Set(getPitMembersOnDate(pit, 'SP500', '2008-09-12').map((m) => m.ticker));
+  const spPostLeh = new Set(getPitMembersOnDate(pit, 'SP500', '2008-12-01').map((m) => m.ticker));
+  assert.ok(spLeh.has('LEH') && !spPostLeh.has('LEH'));
+
+  // Nasdaq-100 starts 2007-02-01
+  assert.ok(getPitMembersOnDate(pit, 'NASDAQ100', '2007-02-01').length >= 100);
+  assert.equal(getPitCoverageReport(pit, 'NASDAQ100', '2000-01-03', []).beforeCoverageStart, true);
+
+  // Decode DJIA price panel and verify impostors excluded & aliases attached
+  const djiaPath = path.resolve(process.cwd(), 'public', 'data', 'djia_stocks_1995_2016.json');
+  const rawDjia = JSON.parse(fs.readFileSync(djiaPath, 'utf8')) as CompactDjiaDatasetFile;
+  const ds = buildDjiaStockDataset(rawDjia);
+  assert.equal(ds.meta.readiness, 'limited');
+  assert.equal(ds.meta.adjustmentConvention, 'split_adjusted');
+  assert.equal(ds.instruments.TX, undefined, 'Impostor TX (Ternium) must be excluded');
+  assert.equal(ds.instruments.Z, undefined, 'Impostor Z (Zillow) must be excluded');
+  assert.equal(ds.instruments.GM, undefined, 'Re-IPO GM (2010+) must be excluded');
+  assert.ok(ds.instruments.XON && ds.instruments.ALD && ds.instruments.CHV, 'Continuing aliases should resolve');
+
+  // Verify PIT gating inside runBacktest: AAPL must NEVER be bought before 2015-03-19
+  const base = createRealMarketMomentumStrategy();
+  const pitStrat = {
+    ...base,
+    universe: ['AAPL', 'MSFT', 'IBM', 'JNJ', 'KO', 'PG', 'WMT', 'DIS'],
+    defensiveSymbol: 'CASH',
+    pitMembership: { enabled: true, index: 'DJIA' as const },
+    portfolio: { ...base.portfolio, maxHoldings: 2, otherwiseAction: 'cash' as const },
+    dateRange: { start: '2000-01-03', end: '2016-12-14' },
+  };
+  const run = runBacktest(pitStrat, ds, { runType: 'variant', pitMembership: pit });
+  assert.equal(run.accounting.passed, true, `PIT backtest accounting failed: ${run.accounting.notes.join('; ')}`);
+  const earlyAapl = run.fills.filter((f) => f.symbol === 'AAPL' && f.date < '2015-03-19');
+  assert.equal(earlyAapl.length, 0, `Look-ahead violation: AAPL traded before joining DJIA: ${earlyAapl[0]?.date}`);
+});
+
 

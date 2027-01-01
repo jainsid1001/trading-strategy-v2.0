@@ -20,6 +20,7 @@ import { REAL_MARKET_ATTRIBUTION, REAL_MARKET_DATASET_ID } from '../core/realMar
 import { generateScalableSyntheticUniverse } from '../core/synthetic';
 import { STRATEGY_TEMPLATES } from '../core/templates';
 import { StatusLabel } from '../components/StatusLabel';
+import { PitMembershipPanel } from '../components/PitMembershipPanel';
 import { useApp } from '../store/AppContext';
 
 export function LibraryView() {
@@ -493,19 +494,24 @@ export function LibraryView() {
           </table>
         </div>
 
+        <PitMembershipPanel />
+
         <div className="ql-surface rounded-[8px] p-4 space-y-2 text-[12px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">Market Data Sources & Attribution</h2>
             <span className="font-mono-id text-[11px] text-[var(--ql-text-muted)]">{REAL_MARKET_ATTRIBUTION.coverage}</span>
           </div>
           <p className="text-[var(--ql-text-secondary)]">
-            <strong>Primary provider:</strong> {REAL_MARKET_ATTRIBUTION.provider} — {REAL_MARKET_ATTRIBUTION.apiNote}. Stored locally in the codebase (<span className="font-mono-id">/public/data/market_data_1995_2016.json</span>) for deterministic, offline research.
+            <strong>Primary price provider:</strong> {REAL_MARKET_ATTRIBUTION.provider} — {REAL_MARKET_ATTRIBUTION.apiNote}. Bundled ETF panel (<span className="font-mono-id">/public/data/market_data_1995_2016.json</span>) and lazy Dow Jones 30 panel (<span className="font-mono-id">/public/data/djia_stocks_1995_2016.json</span>).
+          </p>
+          <p className="text-[var(--ql-text-secondary)]">
+            <strong>Point-in-time membership:</strong> S&amp;P 500 via <span className="font-mono-id">fja05680/sp500</span> (MIT, 1996+) · Dow Jones 30 via Wikipedia (CC BY-SA 4.0, 1995+) · Nasdaq-100 via <span className="font-mono-id">louissll/nasdaq100-historical-constituents</span> (CC BY-SA 4.0, 2007+).
           </p>
           <p className="text-[var(--ql-text-secondary)]">
             <strong>ETF sponsors:</strong> {REAL_MARKET_ATTRIBUTION.issuers.join(' · ')}.
           </p>
           <p className="text-[var(--ql-text-muted)]">
-            {REAL_MARKET_ATTRIBUTION.disclaimer} Full documentation: <span className="font-mono-id">{REAL_MARKET_ATTRIBUTION.attributionFile}</span>.
+            {REAL_MARKET_ATTRIBUTION.disclaimer} Full documentation &amp; survivorship notes: <span className="font-mono-id">{REAL_MARKET_ATTRIBUTION.attributionFile}</span>.
           </p>
         </div>
       </div>

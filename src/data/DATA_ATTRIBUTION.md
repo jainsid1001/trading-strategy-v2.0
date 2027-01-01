@@ -1,34 +1,37 @@
-# Historical Market Data Attribution & Methodology
+# Historical Market Data & Point-in-Time Membership Attribution
 
-QUANTLAB bundles a static, reproducible daily market dataset at `/public/data/market_data_1995_2016.json` covering 9 liquid US-listed exchange-traded funds (ETFs) strictly bounded to the historical research pool (`1995-01-03` through `2016-12-14` inclusive).
+QUANTLAB bundles reproducible, license-credited historical datasets strictly bounded to the research pool (`1995-01-03` through `2016-12-14` inclusive; `2016-12-15` onward is permanently excluded from the research pool).
 
-## Data Source Credit
+## 1. Point-in-Time Index Membership (`/public/data/pit_membership.json`)
 
-- **Provider:** Yahoo Finance
-- **Endpoint:** Yahoo Finance v8 Chart API (`https://query1.finance.yahoo.com/v8/finance/chart/{SYMBOL}`)
-- **Fetch Script:** `/scripts/fetch_market_data.mjs` (reproducible offline snapshot)
-- **Format:** Split-adjusted daily OHLCV bars, dividend+split adjusted close (`adjClose`), split-adjusted per-share cash dividend events, and historical split events (retained for auditability; not re-applied because OHLC prices are already split-adjusted).
-- **OHLC Sanitization:** Zero rows required clamping on the captured snapshot (`clampedCount = 0`).
+| Index | Coverage | Unique Tickers | Source | License |
+|---|---|---:|---|---|
+| **Dow Jones Industrial Average (30)** | `1995-01-03 → 2016-12-14` | 53 (30 on every date) | [Wikipedia — Historical components of the DJIA](https://en.wikipedia.org/wiki/Historical_components_of_the_Dow_Jones_Industrial_Average) | CC BY-SA 4.0 |
+| **S&P 500** | `1996-01-02 → 2016-12-14` | 1,120 (500–505/day) | [`fja05680/sp500`](https://github.com/fja05680/sp500) (`S&P 500 Ticker Intervals.csv`) | MIT License |
+| **Nasdaq-100** | `2007-02-01 → 2016-12-14` | 192 (100–103/day) | [`louissll/nasdaq100-historical-constituents`](https://github.com/louissll/nasdaq100-historical-constituents) | CC BY-SA 4.0 |
 
-## Covered Instruments & Issuer Credits
+### Important Scope & Coverage Disclosures
+- **S&P 500 starts `1996-01-02`**, not `1995-01-03` (1995 is not included in the MIT archive).
+- **Nasdaq-100 starts `2007-02-01`**, not `1995-01-03`, and covers the **Nasdaq-100** — *not* the full multi-thousand-stock Nasdaq Composite (whose full point-in-time history back to 1995 is not freely available).
+- **Full Survivorship-Bias-Free Prices:** Truly survivorship-bias-free daily OHLCV back to 1995 for all delisted/bankrupt/acquired US equities (e.g., Enron, Lehman Brothers, WorldCom, Bear Stearns, Washington Mutual, Bethlehem Steel, Sears, Texaco, Woolworth) requires licensed commercial databases such as **CRSP**, **Norgate Data**, **Compustat**, or **Sharadar**.
 
-All trademarks, ticker symbols, and fund names belong to their respective sponsors:
+## 2. Bundled Real OHLCV Price Datasets (Source: Yahoo Finance)
 
-| Ticker | Fund Name | Sponsor / Issuer | Asset Class | Coverage |
-|---|---|---|---|---|
-| `SPY` | SPDR S&P 500 ETF Trust | State Street Global Advisors | US Large Cap Equity (Benchmark) | 1995-01-03 → 2016-12-14 (5,529 bars) |
-| `QQQ` | Invesco QQQ Trust | Invesco | US Large Cap Growth Equity | 1999-03-10 → 2016-12-14 (4,473 bars) |
-| `IWM` | iShares Russell 2000 ETF | BlackRock iShares | US Small Cap Equity | 2000-05-26 → 2016-12-14 (4,165 bars) |
-| `EFA` | iShares MSCI EAFE ETF | BlackRock iShares | Developed International Equity | 2001-08-27 → 2016-12-14 (3,850 bars) |
-| `EEM` | iShares MSCI Emerging Markets ETF | BlackRock iShares | Emerging Markets Equity | 2003-04-14 → 2016-12-14 (3,444 bars) |
-| `TLT` | iShares 20+ Year Treasury Bond ETF | BlackRock iShares | Long US Treasuries | 2002-07-30 → 2016-12-14 (3,622 bars) |
-| `IEF` | iShares 7-10 Year Treasury Bond ETF | BlackRock iShares | Intermediate US Treasuries | 2002-07-30 → 2016-12-14 (3,622 bars) |
-| `SHY` | iShares 1-3 Year Treasury Bond ETF | BlackRock iShares | Short US Treasuries (Defensive) | 2002-07-30 → 2016-12-14 (3,622 bars) |
-| `GLD` | SPDR Gold Shares | State Street Global Advisors | Gold Commodity | 2004-11-18 → 2016-12-14 (3,040 bars) |
+- **Multi-Asset ETF Panel (`/public/data/market_data_1995_2016.json`, default on launch):** 9 liquid ETFs (`SPY`, `QQQ`, `IWM`, `EFA`, `EEM`, `TLT`, `IEF`, `SHY`, `GLD`), 35,367 bars, 773 dividends, 5 splits.
+  - Sponsors: **State Street Global Advisors** (`SPY`, `GLD`), **Invesco** (`QQQ`), **BlackRock iShares** (`IWM`, `EFA`, `EEM`, `TLT`, `IEF`, `SHY`).
+- **Dow Jones 30 Historical Stock Panel (`/public/data/djia_stocks_1995_2016.json`, lazy-loaded on demand):** 42 unique continuing equity/ETF series + 3 continuing aliases (`ALD→HON`, `CHV→CVX`, `XON→XOM`), 226,171 bars (`1995-01-03 → 2016-12-14`).
+  - **Explicitly Missing / Excluded (9 names — NOT survivorship-bias-free):**
+    - Delisted/unavailable on Yahoo Finance: `BS` (Bethlehem Steel), `EK` (Eastman Kodak), `S` (Sears), `SBC` (SBC Communications), `UK` (Union Carbide), `WX` (Westinghouse Electric).
+    - Excluded to prevent impostor/re-IPO contamination: `TX` (ticker reused by Ternium S.A. in 2006), `Z` (ticker reused by Zillow in 2015), `GM` (Yahoo only carries the 2010 post-bankruptcy re-IPO).
 
-## Corporate Action & Date-Boundary Notes
+## 3. Reproducible Fetch Scripts & On-Demand Connector
 
-- **Totals:** 35,367 daily bars, 773 cash dividend events, and 5 historical split events.
-- **Holdout Protection:** Data from `2016-12-15` onward is intentionally excluded from the fetch window and filtered out before writing the JSON snapshot to preserve QUANTLAB's locked evaluation boundary.
-- **Dividend Payment Dates:** Because Yahoo Finance's chart API provides dividend ex-dates and split-adjusted cash amounts without official settlement pay dates, payment dates are approximated as ex-date + 3 calendar days for cash-ledger realism.
-- **Notice:** Provided solely for private quantitative research and educational backtesting. Historical performance does not guarantee future results, and no endorsement by Yahoo Finance, State Street Global Advisors, Invesco, or BlackRock iShares is implied.
+- `/scripts/fetch_market_data.mjs` — refreshes the 9-ETF historical panel (`<= 2016-12-14`).
+- `/scripts/fetch_pit_membership.mjs` — rebuilds `/public/data/pit_membership.json` (`<= 2016-12-14`).
+- `/scripts/fetch_djia_prices.mjs` — refreshes `/public/data/djia_stocks_1995_2016.json` (`<= 2016-12-14`).
+- `POST /api/market-data/fetch-symbols` — lets you pull up to 25 surviving S&P 500 / Nasdaq-100 / DJIA tickers on demand into IndexedDB, strictly capped at `2016-12-14`.
+
+## Methodology & Non-Endorsement Notice
+- Prices and dividends from Yahoo Finance are **split-adjusted** (`adjustmentConvention: 'split_adjusted'`); the engine never double-applies split ratios to split-adjusted feeds.
+- Dividend payment dates are approximated as `ex-date + 3 calendar days`.
+- Provided strictly for private quantitative research and educational backtesting. No endorsement by Yahoo Finance, S&P Dow Jones Indices, Nasdaq, State Street Global Advisors, Invesco, BlackRock iShares, or Wikipedia is implied.

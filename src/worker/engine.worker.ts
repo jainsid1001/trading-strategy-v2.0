@@ -1,4 +1,5 @@
 import { runBacktest } from '../core/engine';
+import type { PitMembershipFile } from '../core/membership';
 import { runBoundedGridSearch, runMonteCarlo, runStressSuite } from '../core/research';
 import type { BacktestRun, Dataset, MonteCarloConfig, RunType, StrategyDefinition } from '../core/types';
 
@@ -11,6 +12,7 @@ export type WorkerRequest =
       runType?: RunType;
       parentRunId?: string | null;
       runName?: string;
+      pitMembership?: PitMembershipFile;
     }
   | {
       id: string;
@@ -62,6 +64,7 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         runType: msg.runType,
         parentRunId: msg.parentRunId,
         runName: msg.runName,
+        pitMembership: msg.pitMembership,
         onProgress: (pct, stage) => post({ id: msg.id, kind: 'progress', pct, stage }),
         shouldCancel,
       });

@@ -8,6 +8,7 @@ import { computeStrategyCacheKey, runBacktest } from '../core/engine';
 import { diffStrategies, type StrategyDiffItem } from '../core/parser';
 import { runAllEngineChecks } from '../core/checks';
 import { makeId } from '../core/rng';
+import { loadPitMembership } from '../core/membership';
 import { loadRealMarketDataset, REAL_MARKET_DATASET_ID } from '../core/realMarketData';
 import { generatePracticeDataset } from '../core/synthetic';
 import {
@@ -827,6 +828,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const runName = opts?.runName ?? `${strat.name}${labelDiff}`;
 
       try {
+        const pitData = strat.pitMembership?.enabled ? await loadPitMembership() : undefined;
         const result = await dispatchWorker<BacktestRun>(
           'Running backtest',
           {
@@ -836,12 +838,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             runType: strat.workspace === 'practice' ? 'practice' : 'variant',
             parentRunId: activeRun?.id ?? null,
             runName,
+            pitMembership: pitData,
           },
           () =>
             runBacktest(strat, ds, {
               runType: strat.workspace === 'practice' ? 'practice' : 'variant',
               parentRunId: activeRun?.id ?? null,
               runName,
+              pitMembership: pitData,
             })
         );
 

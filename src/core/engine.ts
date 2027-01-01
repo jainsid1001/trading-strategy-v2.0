@@ -15,6 +15,7 @@ import {
   UI_VERSION,
 } from './constants';
 import { evaluateIndicatorAt, formatIndicatorLabel } from './indicators';
+import { getPitMemberSetOnDate, type PitMembershipFile } from './membership';
 import { canonicalJson, makeId, syncHash } from './rng';
 import { validateStrategyStructure } from './schemas';
 import type {
@@ -74,6 +75,7 @@ export interface RunBacktestOptions {
   runName?: string;
   skipBenchmark?: boolean;
   externalBenchmarkDaily?: Array<{ date: string; equity: number; twrIndex: number; drawdown: number; dailyReturn: number }>;
+  pitMembership?: PitMembershipFile;
   onProgress?: (pct: number, stage: string) => void;
   shouldCancel?: () => boolean;
 }
@@ -997,6 +999,10 @@ export function runBacktest(
       }
 
       const candidates: SymbolDecisionTrace[] = [];
+      const pitMemberSet =
+        strategy.pitMembership?.enabled && options.pitMembership
+          ? getPitMemberSetOnDate(options.pitMembership, strategy.pitMembership.index, date)
+          : null;
 
       if (regimePassed) {
         for (const sym of strategy.universe) {
@@ -1008,6 +1014,25 @@ export function runBacktest(
           const priorWeight = equity > 0 ? priorVal / equity : 0;
           const indBag: Record<string, number | null> = {};
           const reasons: string[] = [];
+
+          if (pitMemberSet && !pitMemberSet.has(sym.toUpperCase())) {
+            candidates.push({
+              symbol: sym,
+              tradable: false,
+              closePrice: bar?.close ?? null,
+              rankValue: null,
+              rank: null,
+              passedFilter: false,
+              filterReasons: [`Not a ${strategy.pitMembership!.index} member on ${date}`],
+              selected: false,
+              targetWeight: 0,
+              priorWeight,
+              outcome: 'excluded_data',
+              explanation: `Excluded: not a point-in-time member of ${strategy.pitMembership!.index} on ${date}.`,
+              indicators: indBag,
+            });
+            continue;
+          }
 
           if (!inst || !inst.tradable || !bars || bIdx === undefined || !bar || bar.stale || bar.suspended) {
             candidates.push({

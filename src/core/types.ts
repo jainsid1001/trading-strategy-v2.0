@@ -262,6 +262,10 @@ export interface StrategyDefinition {
   universe: string[];
   benchmarkSymbol: string;
   defensiveSymbol: string; // 'CASH' or ticker
+  pitMembership?: {
+    enabled: boolean;
+    index: 'SP500' | 'DJIA' | 'NASDAQ100';
+  };
 
   schedule: {
     frequency: ScheduleFrequency;
