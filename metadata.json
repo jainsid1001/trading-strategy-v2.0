@@ -1,0 +1,6 @@
+{
+  "name": "QUANTLAB",
+  "description": "Private quantitative investment research workstation for deterministic backtesting, strategy inspection, rolling analysis, and validation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
