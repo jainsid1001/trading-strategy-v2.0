@@ -258,10 +258,10 @@ export function buildOfflineHtmlReport(run: BacktestRun): string {
 <meta name="viewport" content="width=device-width,initial-scale=1" />
 <title>QUANTLAB Offline Report — ${escapeHtml(run.name)}</title>
 <style>
-  :root{--bg:#0D0F12;--sf:#14171C;--bd:#2A3039;--tx:#ECEFF3;--mu:#A6AFBC;--ac:#659CFA;--pos:#39BC91;--neg:#EF7078;}
+  :root{--bg:#121212;--sf:#1B1B1B;--bd:#2E2E2E;--tx:#ECECEC;--mu:#A3A3A3;--ac:#C79246;--pos:#4BA37E;--neg:#CF6060;}
   body{margin:0;padding:24px;background:var(--bg);color:var(--tx);font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:14px;line-height:1.5;}
   .wrap{max-width:1100px;margin:0 auto;}
-  .banner{border:1px solid #D9A441;background:rgba(217,164,65,0.12);color:#F3C978;padding:8px 12px;border-radius:6px;margin-bottom:16px;font-size:13px;}
+  .banner{border:1px solid rgba(199,146,70,0.45);background:rgba(199,146,70,0.10);color:#E0B46C;padding:8px 12px;border-radius:6px;margin-bottom:16px;font-size:13px;}
   .card{background:var(--sf);border:1px solid var(--bd);border-radius:8px;padding:16px;margin-bottom:16px;}
   h1{font-size:22px;margin:0 0 4px;}
   h2{font-size:15px;margin:0 0 10px;color:var(--tx);}
@@ -345,8 +345,8 @@ function render() {
   const y = (v) => H - P - (((isLog ? Math.log10(Math.max(1, v)) : v) - min) / span) * (H - 2*P);
   const pS = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(p.eq).toFixed(1)).join(' ');
   const pB = pts.map((p, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ',' + y(p.beq).toFixed(1)).join(' ');
-  svg.innerHTML = '<path d="' + pB + '" fill="none" stroke="#8D97A5" stroke-width="1.6" stroke-dasharray="5,4"/>' +
-                  '<path d="' + pS + '" fill="none" stroke="#659CFA" stroke-width="2.2"/>';
+  svg.innerHTML = '<path d="' + pB + '" fill="none" stroke="#7D7D7D" stroke-width="1.6" stroke-dasharray="5,4"/>' +
+                  '<path d="' + pS + '" fill="none" stroke="#C79246" stroke-width="2.2"/>';
 }
 document.getElementById('toggleScale').onclick = function() {
   isLog = !isLog;

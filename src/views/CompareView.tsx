@@ -6,7 +6,7 @@ import { EChartBox, readChartTheme, readCssVar } from '../components/EChartBox';
 import { useApp } from '../store/AppContext';
 
 const SERIES_VARS = ['--ql-series-1', '--ql-series-2', '--ql-series-3', '--ql-series-4'];
-const SERIES_FALLBACKS = ['#659CFA', '#D9A441', '#36B5A8', '#A284F0'];
+const SERIES_FALLBACKS = ['#C79246', '#5B8CA8', '#4BA37E', '#9E82B3'];
 
 export function CompareView() {
   const { workspaceRuns, compareRunIds, toggleCompareRun, resolvedTheme, selectRun, setRoute } = useApp();

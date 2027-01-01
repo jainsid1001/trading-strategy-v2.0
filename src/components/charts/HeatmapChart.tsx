@@ -16,7 +16,7 @@ function cellBg(val: number): string {
   const clamped = Math.max(-0.12, Math.min(0.12, val));
   const alpha = Math.min(0.42, (Math.abs(clamped) / 0.12) * 0.42 + 0.04);
   if (Math.abs(val) < 0.0005) return 'transparent';
-  return val > 0 ? `rgba(57, 188, 145, ${alpha.toFixed(3)})` : `rgba(239, 112, 120, ${alpha.toFixed(3)})`;
+  return val > 0 ? `rgba(75, 163, 126, ${alpha.toFixed(3)})` : `rgba(207, 96, 96, ${alpha.toFixed(3)})`;
 }
 
 export function MonthlyHeatmap({ monthly, annual, mode = 'strategy', onSelectPeriod }: MonthlyHeatmapProps) {

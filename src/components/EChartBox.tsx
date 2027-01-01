@@ -85,16 +85,16 @@ export interface ChartTheme {
 
 export function readChartTheme(): ChartTheme {
   return {
-    textSec: readCssVar('--ql-text-secondary', '#9CA3AF'),
-    gridLine: readCssVar('--ql-grid-line', 'rgba(255, 255, 255, 0.055)'),
-    surface: readCssVar('--ql-surface', '#111318'),
-    border: readCssVar('--ql-border', 'rgba(255, 255, 255, 0.09)'),
-    textMain: readCssVar('--ql-text', '#F1F5F9'),
-    s1: readCssVar('--ql-series-1', '#5B93F5'),
-    sBench: readCssVar('--ql-series-bench', '#6B7280'),
-    s3: readCssVar('--ql-series-3', '#2DD4BF'),
-    pos: readCssVar('--ql-positive', '#34D399'),
-    neg: readCssVar('--ql-negative', '#F87171'),
+    textSec: readCssVar('--ql-text-secondary', '#A3A3A3'),
+    gridLine: readCssVar('--ql-grid-line', 'rgba(255, 255, 255, 0.06)'),
+    surface: readCssVar('--ql-surface', '#1B1B1B'),
+    border: readCssVar('--ql-border', 'rgba(255, 255, 255, 0.10)'),
+    textMain: readCssVar('--ql-text', '#ECECEC'),
+    s1: readCssVar('--ql-series-1', '#C79246'),
+    sBench: readCssVar('--ql-series-bench', '#7D7D7D'),
+    s3: readCssVar('--ql-series-3', '#4BA37E'),
+    pos: readCssVar('--ql-positive', '#4BA37E'),
+    neg: readCssVar('--ql-negative', '#CF6060'),
   };
 }
 
@@ -103,7 +103,7 @@ export function exportChartImage(chart: echarts.ECharts | null, filename: string
   const url = chart.getDataURL({
     type: type === 'svg' ? 'svg' : 'png',
     pixelRatio: 2,
-    backgroundColor: readCssVar('--ql-surface', '#14171C'),
+    backgroundColor: readCssVar('--ql-surface', '#1B1B1B'),
   });
   const a = document.createElement('a');
   a.href = url;

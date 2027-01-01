@@ -2,32 +2,35 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --ql-canvas: #F6F7F9;
-  --ql-sidebar: #FBFBFC;
+  --ql-canvas: #F5F4F0;
+  --ql-sidebar: #FAF9F6;
   --ql-surface: #FFFFFF;
-  --ql-raised: #F1F3F6;
-  --ql-border: #E5E7EB;
-  --ql-border-subtle: #F0F2F5;
-  --ql-text: #0F172A;
-  --ql-text-secondary: #475569;
-  --ql-text-muted: #64748B;
-  --ql-accent: #1D4ED8;
-  --ql-accent-hover: #1E40AF;
-  --ql-accent-soft: rgba(29, 78, 216, 0.08);
-  --ql-positive: #057A55;
-  --ql-positive-soft: rgba(5, 122, 85, 0.09);
-  --ql-negative: #C81E1E;
-  --ql-negative-soft: rgba(200, 30, 30, 0.08);
-  --ql-caution: #92400E;
-  --ql-caution-soft: rgba(180, 83, 9, 0.08);
+  --ql-raised: #EFEDE7;
+  --ql-border: #E2DFD7;
+  --ql-border-subtle: #ECEAE3;
+  --ql-text: #1A1918;
+  --ql-text-secondary: #52504C;
+  --ql-text-muted: #6E6B64;
+  --ql-accent: #8C5A16;
+  --ql-accent-hover: #734810;
+  --ql-accent-soft: rgba(140, 90, 22, 0.09);
+  --ql-btn-primary-bg: #1A1918;
+  --ql-btn-primary-hover: #33312E;
+  --ql-btn-primary-fg: #FFFFFF;
+  --ql-positive: #1F6F50;
+  --ql-positive-soft: rgba(31, 111, 80, 0.09);
+  --ql-negative: #A63434;
+  --ql-negative-soft: rgba(166, 52, 52, 0.08);
+  --ql-caution: #8C5A16;
+  --ql-caution-soft: rgba(140, 90, 22, 0.08);
 
-  --ql-series-1: #1D4ED8;
-  --ql-series-bench: #94A3B8;
-  --ql-series-2: #B45309;
-  --ql-series-3: #0D9488;
-  --ql-series-4: #6D28D9;
-  --ql-grid-line: #EEF0F3;
-  --ql-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04);
+  --ql-series-1: #9E5E13;
+  --ql-series-bench: #8F8C84;
+  --ql-series-2: #2D6178;
+  --ql-series-3: #1F6F50;
+  --ql-series-4: #6D517E;
+  --ql-grid-line: #EAE8E1;
+  --ql-shadow-sm: 0 1px 2px rgba(26, 25, 24, 0.04);
 
   --font-display: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-sans: 'Public Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -35,32 +38,35 @@
 }
 
 .dark {
-  --ql-canvas: #090A0D;
-  --ql-sidebar: #0D0F13;
-  --ql-surface: #111318;
-  --ql-raised: #191C23;
-  --ql-border: rgba(255, 255, 255, 0.09);
-  --ql-border-subtle: rgba(255, 255, 255, 0.05);
-  --ql-text: #F1F5F9;
-  --ql-text-secondary: #9CA3AF;
-  --ql-text-muted: #6B7280;
-  --ql-accent: #5B93F5;
-  --ql-accent-hover: #74A5F8;
-  --ql-accent-soft: rgba(91, 147, 245, 0.14);
-  --ql-positive: #34D399;
-  --ql-positive-soft: rgba(52, 211, 153, 0.12);
-  --ql-negative: #F87171;
-  --ql-negative-soft: rgba(248, 113, 113, 0.12);
-  --ql-caution: #FBBF24;
-  --ql-caution-soft: rgba(251, 191, 36, 0.10);
+  --ql-canvas: #121212;
+  --ql-sidebar: #161616;
+  --ql-surface: #1B1B1B;
+  --ql-raised: #242424;
+  --ql-border: rgba(255, 255, 255, 0.10);
+  --ql-border-subtle: rgba(255, 255, 255, 0.055);
+  --ql-text: #ECECEC;
+  --ql-text-secondary: #A3A3A3;
+  --ql-text-muted: #7A7A7A;
+  --ql-accent: #C79246;
+  --ql-accent-hover: #D6A45B;
+  --ql-accent-soft: rgba(199, 146, 70, 0.14);
+  --ql-btn-primary-bg: #EDEDED;
+  --ql-btn-primary-hover: #D6D6D6;
+  --ql-btn-primary-fg: #121212;
+  --ql-positive: #4BA37E;
+  --ql-positive-soft: rgba(75, 163, 126, 0.12);
+  --ql-negative: #CF6060;
+  --ql-negative-soft: rgba(207, 96, 96, 0.12);
+  --ql-caution: #C79246;
+  --ql-caution-soft: rgba(199, 146, 70, 0.11);
 
-  --ql-series-1: #5B93F5;
-  --ql-series-bench: #6B7280;
-  --ql-series-2: #FBBF24;
-  --ql-series-3: #2DD4BF;
-  --ql-series-4: #A78BFA;
-  --ql-grid-line: rgba(255, 255, 255, 0.055);
-  --ql-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --ql-series-1: #C79246;
+  --ql-series-bench: #7D7D7D;
+  --ql-series-2: #5B8CA8;
+  --ql-series-3: #4BA37E;
+  --ql-series-4: #9E82B3;
+  --ql-grid-line: rgba(255, 255, 255, 0.06);
+  --ql-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 @layer base {
@@ -181,25 +187,16 @@
   }
 
   .ql-btn-primary {
-    background-color: var(--ql-accent);
+    background-color: var(--ql-btn-primary-bg);
     border-color: transparent;
-    color: #FFFFFF;
-    font-weight: 500;
-  }
-
-  .ql-btn-primary:hover:not(:disabled) {
-    background-color: var(--ql-accent-hover);
-    border-color: transparent;
-    color: #FFFFFF;
-  }
-
-  .dark .ql-btn-primary {
-    color: #081120;
+    color: var(--ql-btn-primary-fg);
     font-weight: 600;
   }
 
-  .dark .ql-btn-primary:hover:not(:disabled) {
-    color: #081120;
+  .ql-btn-primary:hover:not(:disabled) {
+    background-color: var(--ql-btn-primary-hover);
+    border-color: transparent;
+    color: var(--ql-btn-primary-fg);
   }
 
   .ql-btn-ghost {
