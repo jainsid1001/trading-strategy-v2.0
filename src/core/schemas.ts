@@ -110,8 +110,118 @@ export const providerFetchRequestSchema = z.object({
 export const geminiParseRequestSchema = z.object({
   englishText: z.string().trim().min(5).max(4000),
   universe: z.array(z.string().max(24)).max(50).optional(),
+  availableSymbols: z.array(z.string().max(24)).max(100).optional(),
+  benchmarkSymbol: z.string().max(24).optional(),
   optInConfirmed: z.literal(true),
 });
+
+export const VALID_INDICATOR_IDS = [
+  'price_return',
+  'total_return',
+  'skip_return',
+  'sma',
+  'ema',
+  'wma',
+  'rsi',
+  'macd_line',
+  'macd_signal',
+  'macd_hist',
+  'atr',
+  'volatility',
+  'bollinger_upper',
+  'bollinger_lower',
+  'bollinger_pctb',
+  'stochastic_k',
+  'cci',
+  'roc',
+  'avg_volume',
+  'rel_volume',
+  'obv',
+  'high_52w_dist',
+  'low_52w_dist',
+  'donchian_upper',
+  'donchian_lower',
+  'drawdown',
+  'downside_vol',
+  'rolling_sharpe',
+  'vol_adj_momentum',
+  'reg_slope',
+  'r_squared',
+  'momentum_consistency',
+  'close',
+  'open',
+  'beta',
+  'correlation',
+] as const;
+
+export const geminiConditionSchema = z.object({
+  leftId: z.enum(VALID_INDICATOR_IDS),
+  leftLookback: z.number().int().min(1).max(1000),
+  leftLookback2: z.number().int().min(1).max(1000).optional(),
+  leftSkip: z.number().int().min(0).max(500).optional(),
+  op: z.enum(['>', '>=', '<', '<=', '==', '!=', 'crosses_above', 'crosses_below']),
+  rightType: z.enum(['constant', 'indicator']),
+  rightValue: z.number().finite().optional(),
+  rightId: z.enum(VALID_INDICATOR_IDS).optional(),
+  rightLookback: z.number().int().min(1).max(1000).optional(),
+  rightLookback2: z.number().int().min(1).max(1000).optional(),
+});
+
+export const geminiExtractedStrategySchema = z.object({
+  strategyName: z.string().max(120).optional(),
+  summary: z.string().max(600).optional(),
+  universe: z.array(z.string().min(1).max(24)).max(50).optional(),
+  benchmarkSymbol: z.string().min(1).max(24).optional(),
+  defensiveSymbol: z.string().min(1).max(24).optional(),
+  frequency: z
+    .enum(['daily', 'weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual'])
+    .optional(),
+  anchor: z.enum(['last_trading_day', 'first_trading_day', 'monday', 'friday']).optional(),
+  rebalanceMode: z.enum(['full', 'band', 'signal_only']).optional(),
+  bandPct: z.number().finite().min(0).max(50).optional(),
+  rankingEnabled: z.boolean().optional(),
+  rankingIndicator: z.enum(VALID_INDICATOR_IDS).optional(),
+  lookback: z.number().int().min(1).max(1000).optional(),
+  lookback2: z.number().int().min(1).max(1000).optional(),
+  skip: z.number().int().min(0).max(500).optional(),
+  direction: z.enum(['desc', 'asc']).optional(),
+  tieBreaker: z.enum(['alphabetical', 'reverse_alphabetical', 'prior_weight']).optional(),
+  entryCombinator: z.enum(['AND', 'OR']).optional(),
+  entryConditions: z.array(geminiConditionSchema).max(12).optional(),
+  exitCombinator: z.enum(['AND', 'OR']).optional(),
+  exitConditions: z.array(geminiConditionSchema).max(12).optional(),
+  regimeCombinator: z.enum(['AND', 'OR']).optional(),
+  regimeConditions: z.array(geminiConditionSchema).max(8).optional(),
+  maxHoldings: z.number().int().min(1).max(500).optional(),
+  weighting: z.enum(['equal', 'inverse_vol', 'rank', 'momentum']).optional(),
+  maxWeightPct: z.number().finite().min(1).max(100).optional(),
+  volLookback: z.number().int().min(5).max(500).optional(),
+  otherwiseAction: z.enum(['cash', 'defensive']).optional(),
+  stopLossPct: z.number().finite().min(1).max(95).nullable().optional(),
+  trailingStopPct: z.number().finite().min(1).max(95).nullable().optional(),
+  takeProfitPct: z.number().finite().min(1).max(1000).nullable().optional(),
+  timing: z.enum(['next_open', 'next_close']).optional(),
+  delaySessions: z.number().int().min(0).max(20).optional(),
+  fractionalShares: z.boolean().optional(),
+  allInBpsPerSide: z.number().finite().min(0).max(500).optional(),
+  initialCapital: z.number().finite().positive().max(1e12).optional(),
+  cashReservePct: z.number().finite().min(0).max(99).optional(),
+  idleCashAnnualYieldPct: z.number().finite().min(0).max(50).optional(),
+  recognizedClauses: z
+    .array(
+      z.object({
+        clause: z.string().max(240),
+        mappedTo: z.string().max(240),
+      })
+    )
+    .max(30)
+    .optional(),
+  ambiguities: z.array(z.string().max(300)).max(15).optional(),
+  conflicts: z.array(z.string().max(300)).max(15).optional(),
+  unsupported: z.array(z.string().max(300)).max(15).optional(),
+});
+
+export type GeminiExtractedStrategy = z.infer<typeof geminiExtractedStrategySchema>;
 
 export function validateStrategyStructure(strategy: {
   universe: string[];

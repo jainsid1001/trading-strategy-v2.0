@@ -1,8 +1,14 @@
 import { useMemo, useState } from 'react';
-import { Check, Plus, Redo2, RotateCcw, Save, Trash2, Undo2 } from 'lucide-react';
+import { Check, Loader2, Play, Plus, Redo2, RotateCcw, Save, Trash2, Undo2 } from 'lucide-react';
 import { EXECUTION_PROFILES, WORKSPACE_LABELS } from '../core/constants';
 import { INDICATOR_LIST } from '../core/indicators';
-import { generatePlainEnglishSheet, parseEnglishStrategy } from '../core/parser';
+import {
+  buildParsedResultFromGemini,
+  describeCondition,
+  diffStrategies,
+  generatePlainEnglishSheet,
+  parseEnglishStrategy,
+} from '../core/parser';
 import { makeId } from '../core/rng';
 import { validateStrategyStructure } from '../core/schemas';
 import type {
@@ -13,6 +19,25 @@ import type {
   RuleCondition,
 } from '../core/types';
 import { useApp } from '../store/AppContext';
+
+const ENGLISH_EXAMPLES = [
+  {
+    label: 'Dual Momentum',
+    text: "At each month's last trading close, evaluate SIM_A, SIM_B, SIM_C, and SIM_D. Keep only assets with positive 126-session price return and price above their 200-day moving average. Rank by 12-1 momentum and hold the top 2 equally weighted; otherwise hold cash. Trade at the next session's open with 5 bp per side.",
+  },
+  {
+    label: 'Low-Vol Trend',
+    text: "Every month-end, only invest when the benchmark is above its 200-day SMA. Among SIM_A, SIM_B, SIM_C, and SIM_D, select the 2 least volatile assets over 63 sessions and weight by inverse volatility. Add a 12% trailing stop and fill at the next open.",
+  },
+  {
+    label: 'RSI Pullback',
+    text: "Each Friday, rank SIM_A, SIM_B, SIM_C, and SIM_D by 14-day RSI (lowest first). Buy up to 2 assets whose 14-day RSI is below 40 and price is above their 150-day SMA. Use equal weights, 10% stop loss, and 8 bp cost per side at next open.",
+  },
+  {
+    label: 'Defensive Rotation',
+    text: "Quarterly on the last trading day, rank SIM_A, SIM_B, and SIM_C by volatility-adjusted momentum over 6 months. Select the top 1 with positive return; otherwise move to SIM_D. Start with $50,000, use whole shares, and fill at next open.",
+  },
+];
 
 export function StrategyBuilderView() {
   const {
@@ -35,12 +60,12 @@ export function StrategyBuilderView() {
 
   const [mode, setMode] = useState<'english' | 'visual' | 'rules'>('english');
   const [parsedPreview, setParsedPreview] = useState<ParsedEnglishResult | null>(null);
-  const [geminiOptIn, setGeminiOptIn] = useState(false);
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [newTicker, setNewTicker] = useState('');
 
   const isReadOnly = WORKSPACE_LABELS[workspace].readOnly;
+  const geminiReady = Boolean(serverHealth?.integrations.geminiConfigured);
 
   const plainSheet = useMemo(
     () => (draftStrategy ? generatePlainEnglishSheet(draftStrategy) : []),
@@ -52,79 +77,67 @@ export function StrategyBuilderView() {
     [draftStrategy]
   );
 
+  const previewDiffs = useMemo(() => {
+    if (!parsedPreview || !draftStrategy) return [];
+    const merged = { ...draftStrategy, ...parsedPreview.strategyPatch };
+    return diffStrategies(draftStrategy, merged);
+  }, [parsedPreview, draftStrategy]);
+
   if (!draftStrategy) {
     return <div className="ql-surface rounded-[8px] p-6 text-sm text-[var(--ql-text-muted)]">No strategy selected.</div>;
   }
 
   const handleLocalParse = () => {
+    if (!englishDraft.trim()) return;
     const res = parseEnglishStrategy(englishDraft, draftStrategy);
     setParsedPreview(res);
     setGeminiError(null);
   };
 
-  const handleApplyParsed = () => {
+  const handleApplyParsed = (andRun = false) => {
     if (!parsedPreview) return;
-    updateDraftStrategy((s) => ({
-      ...s,
+    const nextDraft = {
+      ...draftStrategy,
       ...parsedPreview.strategyPatch,
-      status: s.status === 'awaiting_rules' ? 'draft' : s.status,
-    }));
-    showToast('Parsed rules applied to draft. Review and click Run Backtest or Save.', 'success');
+      status: draftStrategy.status === 'awaiting_rules' ? ('draft' as const) : draftStrategy.status,
+    };
+    updateDraftStrategy(() => nextDraft);
     setParsedPreview(null);
+    if (andRun) {
+      showToast('Rules applied — running backtest...', 'success');
+      void executeBacktest({ strategyOverride: nextDraft });
+    } else {
+      showToast('Parsed rules applied to draft. Review and click Run Backtest or Save.', 'success');
+    }
   };
 
   const handleGeminiParse = async () => {
-    if (!geminiOptIn) return;
+    if (!englishDraft.trim()) return;
     setGeminiLoading(true);
     setGeminiError(null);
     try {
       const resp = await fetch('/api/parse-strategy', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ englishText: englishDraft, universe: draftStrategy.universe, optInConfirmed: true }),
+        body: JSON.stringify({
+          englishText: englishDraft,
+          universe: draftStrategy.universe,
+          benchmarkSymbol: draftStrategy.benchmarkSymbol,
+          optInConfirmed: true,
+        }),
       });
       const data = await resp.json();
       if (!resp.ok) {
         setGeminiError(data.error || 'Gemini parser request failed.');
         return;
       }
-      const ex = data.extracted;
-      const localBase = parseEnglishStrategy(englishDraft, draftStrategy);
-      const patched: ParsedEnglishResult = {
-        ...localBase,
-        success: true,
-        strategyPatch: {
-          ...localBase.strategyPatch,
-          ...(Array.isArray(ex.universe) && ex.universe.length > 0 ? { universe: ex.universe } : {}),
-          schedule: {
-            ...draftStrategy.schedule,
-            frequency: ex.frequency ?? draftStrategy.schedule.frequency,
-            anchor: ex.anchor ?? draftStrategy.schedule.anchor,
-          },
-          ranking: {
-            ...draftStrategy.ranking,
-            indicator: {
-              id: ex.rankingIndicator ?? draftStrategy.ranking.indicator.id,
-              lookback: ex.lookback ?? draftStrategy.ranking.indicator.lookback,
-            },
-            direction: ex.direction ?? draftStrategy.ranking.direction,
-          },
-          portfolio: {
-            ...draftStrategy.portfolio,
-            maxHoldings: ex.maxHoldings ?? draftStrategy.portfolio.maxHoldings,
-            weighting: ex.weighting ?? draftStrategy.portfolio.weighting,
-          },
-          execution: {
-            ...draftStrategy.execution,
-            timing: ex.timing ?? draftStrategy.execution.timing,
-          },
-        },
-        recognizedClauses: [
-          ...localBase.recognizedClauses,
-          { clause: `Model (${data.model})`, mappedTo: ex.notes || 'Structured extraction applied (review before approving)' },
-        ],
-      };
-      setParsedPreview(patched);
+      const mapped = buildParsedResultFromGemini(
+        data.extracted,
+        typeof data.model === 'string' ? data.model : 'gemini-helium',
+        draftStrategy,
+        englishDraft
+      );
+      setParsedPreview(mapped);
     } catch (err) {
       setGeminiError(err instanceof Error ? err.message : 'Network error calling Gemini endpoint.');
     } finally {
@@ -372,107 +385,226 @@ export function StrategyBuilderView() {
         {/* Main editor area */}
         <div className="xl:col-span-2 space-y-4">
           {mode === 'english' && (
-            <div className="ql-surface rounded-[8px] p-4 space-y-4">
+            <div className="ql-surface rounded-[10px] p-4 space-y-4">
               <div>
-                <label htmlFor="ql-english-input" className="block text-[14px] font-semibold text-[var(--ql-text)] mb-1">
-                  Describe your investment strategy
-                </label>
-                <p className="text-[12px] text-[var(--ql-text-muted)] mb-2">
-                  Parsed locally and deterministically without sending data off your device. Explicit review is required before applying changes.
+                <div className="flex flex-wrap items-baseline justify-between gap-2 mb-1">
+                  <label htmlFor="ql-english-input" className="text-[14px] font-semibold text-[var(--ql-text)]">
+                    Describe your investment strategy
+                  </label>
+                  <span className="text-[11px] font-mono-id text-[var(--ql-text-muted)]">
+                    Cmd/Ctrl + Enter to interpret
+                  </span>
+                </div>
+                <p className="text-[12px] text-[var(--ql-text-muted)] mb-2.5">
+                  Write rules in plain English — schedule, universe, ranking, entry/exit filters, benchmark regime gates, stops, weighting, costs, or capital. Nothing changes in your draft until you review and apply.
                 </p>
                 <textarea
                   id="ql-english-input"
-                  rows={5}
+                  rows={6}
                   disabled={isReadOnly}
                   value={englishDraft}
                   onChange={(e) => setEnglishDraft(e.target.value)}
-                  placeholder="On each month's last trading close, rank SIM_A, SIM_B, SIM_C and SIM_D by 126-session price return..."
+                  onKeyDown={(e) => {
+                    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isReadOnly && englishDraft.trim()) {
+                      e.preventDefault();
+                      if (geminiReady) void handleGeminiParse();
+                      else handleLocalParse();
+                    }
+                  }}
+                  placeholder="Example: At each month's last trading close, rank SIM_A, SIM_B, SIM_C, and SIM_D by 12-1 momentum. Keep assets above their 200-day moving average with positive return, hold the top 2 equally weighted, add a 12% trailing stop, and fill at the next open."
                   className="ql-input w-full text-[13px] leading-relaxed"
                 />
+                {!isReadOnly && (
+                  <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
+                    <span className="text-[11px] text-[var(--ql-text-muted)] mr-1">Examples:</span>
+                    {ENGLISH_EXAMPLES.map((ex) => (
+                      <button
+                        key={ex.label}
+                        type="button"
+                        onClick={() => {
+                          setEnglishDraft(ex.text);
+                          setParsedPreview(null);
+                          setGeminiError(null);
+                        }}
+                        className="px-2 py-0.5 rounded-[5px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[11px] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-text-muted)] transition-colors"
+                      >
+                        {ex.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <button type="button" disabled={isReadOnly || !englishDraft.trim()} onClick={handleLocalParse} className="ql-btn ql-btn-primary">
-                  Parse Locally (Preview Rules)
-                </button>
-
-                <div className="flex items-center gap-2 text-[12px] text-[var(--ql-text-secondary)]">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={geminiOptIn}
-                      disabled={isReadOnly || !serverHealth?.integrations.geminiConfigured}
-                      onChange={(e) => setGeminiOptIn(e.target.checked)}
-                    />
-                    <span>Opt-in Gemini parser (sends text above only)</span>
-                  </label>
-                  {geminiOptIn && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[var(--ql-border-subtle)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  {geminiReady ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={isReadOnly || geminiLoading || !englishDraft.trim()}
+                        onClick={handleGeminiParse}
+                        className="ql-btn ql-btn-primary"
+                      >
+                        {geminiLoading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {geminiLoading ? 'Interpreting...' : 'Interpret with Gemini'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isReadOnly || !englishDraft.trim()}
+                        onClick={handleLocalParse}
+                        className="ql-btn"
+                      >
+                        Parse Locally
+                      </button>
+                    </>
+                  ) : (
                     <button
                       type="button"
-                      disabled={geminiLoading || !englishDraft.trim()}
-                      onClick={handleGeminiParse}
-                      className="ql-btn ql-btn-xs"
+                      disabled={isReadOnly || !englishDraft.trim()}
+                      onClick={handleLocalParse}
+                      className="ql-btn ql-btn-primary"
                     >
-                      {geminiLoading ? 'Parsing...' : 'Parse with Gemini'}
+                      Parse Locally
                     </button>
                   )}
                 </div>
+
+                <span className="text-[11.5px] text-[var(--ql-text-muted)]">
+                  {geminiReady
+                    ? 'Gemini sends only the text above · Parse Locally stays strictly on-device.'
+                    : 'Local deterministic parser · On-device only.'}
+                </span>
               </div>
 
               {geminiError && (
-                <div className="p-2.5 rounded-[5px] border border-[var(--ql-negative)] text-[12px] text-[var(--ql-negative)]">
+                <div className="p-2.5 rounded-[6px] border border-[var(--ql-negative)] bg-[var(--ql-negative-soft)] text-[12px] text-[var(--ql-negative)]">
                   {geminiError}
                 </div>
               )}
 
               {parsedPreview && (
-                <div className="p-3.5 rounded-[6px] border border-[var(--ql-accent)] bg-[var(--ql-canvas)] space-y-3 text-[12px]">
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold text-[var(--ql-text)]">Proposed Rule Mapping (Review Required)</span>
-                    <div className="flex items-center gap-2">
+                <div className="p-4 rounded-[8px] border border-[var(--ql-accent)] bg-[var(--ql-canvas)] space-y-3.5 text-[12px]">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--ql-border)]">
+                    <div className="space-y-0.5">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-[13px] text-[var(--ql-text)]">
+                          Proposed Rule Mapping
+                        </span>
+                        <span className="text-[11px] font-mono-id text-[var(--ql-text-muted)]">
+                          {parsedPreview.source === 'gemini'
+                            ? `Gemini (${parsedPreview.model ?? 'gemini-helium'})`
+                            : 'Local parser'}
+                        </span>
+                      </div>
+                      {parsedPreview.summary && (
+                        <p className="text-[12px] text-[var(--ql-text-secondary)] max-w-2xl">
+                          {parsedPreview.summary}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <button type="button" onClick={() => setParsedPreview(null)} className="ql-btn ql-btn-xs ql-btn-ghost">
                         Cancel
                       </button>
                       <button
                         type="button"
                         disabled={!parsedPreview.success}
-                        onClick={handleApplyParsed}
-                        className="ql-btn ql-btn-primary ql-btn-xs"
+                        onClick={() => handleApplyParsed(false)}
+                        className="ql-btn ql-btn-xs"
                       >
                         <Check className="w-3 h-3" /> Apply to Draft
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!parsedPreview.success}
+                        onClick={() => handleApplyParsed(true)}
+                        className="ql-btn ql-btn-primary ql-btn-xs"
+                      >
+                        <Play className="w-3 h-3 fill-current" /> Apply &amp; Run
                       </button>
                     </div>
                   </div>
 
                   {parsedPreview.conflicts.length > 0 && (
-                    <div className="text-[var(--ql-negative)] space-y-0.5">
-                      <div className="font-medium">Conflicts (must resolve):</div>
+                    <div className="p-2.5 rounded-[6px] border border-[var(--ql-negative)] bg-[var(--ql-negative-soft)] text-[var(--ql-negative)] space-y-0.5">
+                      <div className="font-semibold">Conflicts (Apply disabled until resolved):</div>
                       {parsedPreview.conflicts.map((c, i) => <div key={i}>• {c}</div>)}
                     </div>
                   )}
 
-                  {parsedPreview.recognizedClauses.length > 0 && (
-                    <div className="space-y-1">
-                      <div className="font-medium text-[var(--ql-positive)]">Recognized clauses:</div>
-                      {parsedPreview.recognizedClauses.map((rc, i) => (
-                        <div key={i} className="flex justify-between gap-2 text-[var(--ql-text-secondary)]">
-                          <span className="italic">“{rc.clause}”</span>
-                          <span className="text-[var(--ql-text)] text-right">{rc.mappedTo}</span>
+                  {previewDiffs.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="font-medium text-[var(--ql-text)]">
+                        Changes vs current draft ({previewDiffs.length})
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                        {previewDiffs.map((d) => (
+                          <div
+                            key={d.field}
+                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[5px] bg-[var(--ql-surface)] border border-[var(--ql-border)]"
+                          >
+                            <span className="text-[var(--ql-text-secondary)] truncate">{d.field}</span>
+                            <span className="font-mono-id text-[11px] shrink-0">
+                              <span className="line-through text-[var(--ql-text-muted)] mr-1">{d.before}</span>
+                              <span className="text-[var(--ql-accent)] font-medium">{d.after}</span>
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(parsedPreview.strategyPatch.entryFilter?.conditions.length ||
+                    parsedPreview.strategyPatch.exitFilter?.conditions.length ||
+                    parsedPreview.strategyPatch.regimeFilter?.conditions.length) ? (
+                    <div className="space-y-1 pt-1">
+                      <div className="font-medium text-[var(--ql-text)]">Structured Conditions</div>
+                      {parsedPreview.strategyPatch.entryFilter?.conditions.length ? (
+                        <div className="text-[var(--ql-text-secondary)]">
+                          <span className="text-[var(--ql-text)] font-medium">Entry ({parsedPreview.strategyPatch.entryFilter.combinator}): </span>
+                          {parsedPreview.strategyPatch.entryFilter.conditions.map(describeCondition).join(` ${parsedPreview.strategyPatch.entryFilter.combinator} `)}
                         </div>
-                      ))}
+                      ) : null}
+                      {parsedPreview.strategyPatch.exitFilter?.conditions.length ? (
+                        <div className="text-[var(--ql-text-secondary)]">
+                          <span className="text-[var(--ql-text)] font-medium">Exit ({parsedPreview.strategyPatch.exitFilter.combinator}): </span>
+                          {parsedPreview.strategyPatch.exitFilter.conditions.map(describeCondition).join(` ${parsedPreview.strategyPatch.exitFilter.combinator} `)}
+                        </div>
+                      ) : null}
+                      {parsedPreview.strategyPatch.regimeFilter?.conditions.length ? (
+                        <div className="text-[var(--ql-text-secondary)]">
+                          <span className="text-[var(--ql-text)] font-medium">Regime Gate ({parsedPreview.strategyPatch.regimeFilter.combinator}): </span>
+                          {parsedPreview.strategyPatch.regimeFilter.conditions.map(describeCondition).join(` ${parsedPreview.strategyPatch.regimeFilter.combinator} `)}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {parsedPreview.recognizedClauses.length > 0 && (
+                    <div className="space-y-1 pt-1">
+                      <div className="font-medium text-[var(--ql-positive)]">Recognized clauses</div>
+                      <div className="divide-y divide-[var(--ql-border-subtle)] border border-[var(--ql-border)] rounded-[6px] bg-[var(--ql-surface)]">
+                        {parsedPreview.recognizedClauses.map((rc, i) => (
+                          <div key={i} className="flex flex-col sm:flex-row sm:justify-between gap-1 px-2.5 py-1.5 text-[var(--ql-text-secondary)]">
+                            <span className="italic">“{rc.clause}”</span>
+                            <span className="text-[var(--ql-text)] sm:text-right">{rc.mappedTo}</span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
 
                   {parsedPreview.unansweredDecisions.length > 0 && (
-                    <div className="text-[var(--ql-caution)] space-y-0.5">
-                      <div className="font-medium">Unanswered decisions (retaining defaults):</div>
+                    <div className="text-[var(--ql-caution)] space-y-0.5 pt-1">
+                      <div className="font-medium">Assumptions &amp; unanswered decisions</div>
                       {parsedPreview.unansweredDecisions.map((u, i) => <div key={i}>• {u}</div>)}
                     </div>
                   )}
 
                   {parsedPreview.unsupportedWording.length > 0 && (
-                    <div className="text-[var(--ql-negative)] space-y-0.5">
-                      <div className="font-medium">Unsupported wording:</div>
+                    <div className="text-[var(--ql-negative)] space-y-0.5 pt-1">
+                      <div className="font-medium">Unsupported wording (excluded)</div>
                       {parsedPreview.unsupportedWording.map((u, i) => <div key={i}>• {u}</div>)}
                     </div>
                   )}

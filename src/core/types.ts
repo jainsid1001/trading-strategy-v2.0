@@ -881,6 +881,9 @@ export interface InspectorState {
 
 export interface ParsedEnglishResult {
   success: boolean;
+  source?: 'local' | 'gemini';
+  model?: string;
+  summary?: string;
   strategyPatch: Partial<StrategyDefinition>;
   recognizedClauses: Array<{ clause: string; mappedTo: string }>;
   unansweredDecisions: string[];

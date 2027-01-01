@@ -12,7 +12,7 @@ import {
 import { escapeCsvCell, parseCsvToRows, validateAndBuildDatasetFromRows } from './data';
 import { computeStrategyCacheKey, runBacktest } from './engine';
 import { evaluateIndicatorAt, INDICATOR_LIST } from './indicators';
-import { diffStrategies, parseEnglishStrategy } from './parser';
+import { buildParsedResultFromGemini, diffStrategies, parseEnglishStrategy } from './parser';
 import { buildOfflineHtmlReport } from './export';
 import { runMonteCarlo, runPairedBlockBootstrap } from './research';
 import { canonicalJson, syncHash } from './rng';
@@ -107,6 +107,81 @@ test('Section 07 English parser rejects short selling and same-close execution',
   const parsed = parseEnglishStrategy('Short SPY and fill at the same close with 2x leverage.', base);
   assert.equal(parsed.success, false);
   assert.ok(parsed.conflicts.length >= 2);
+});
+
+test('Enhanced local English parser handles skip momentum, regime gate, RSI, stops, defensive asset, and capital', () => {
+  const base = createPracticeExampleStrategy();
+  const text =
+    'Every month-end, only invest when the benchmark is above its 200-day SMA. Rank SIM_A, SIM_B, and SIM_C by 12-1 momentum. Keep assets with 14-day RSI below 45, hold top 2 with inverse volatility, otherwise move to SIM_D. Add a 12% trailing stop, 10% stop loss, $50,000 capital, 4% cash yield, and 2-session delay at next open.';
+  const parsed = parseEnglishStrategy(text, base);
+  assert.equal(parsed.success, true);
+  assert.equal(parsed.strategyPatch.ranking?.indicator.id, 'skip_return');
+  assert.equal(parsed.strategyPatch.ranking?.indicator.lookback, 252);
+  assert.equal(parsed.strategyPatch.ranking?.indicator.skip, 21);
+  assert.equal(parsed.strategyPatch.regimeFilter?.conditions.length, 1);
+  assert.equal(parsed.strategyPatch.entryFilter?.conditions[0]?.left.id, 'rsi');
+  assert.equal(parsed.strategyPatch.portfolio?.weighting, 'inverse_vol');
+  assert.equal(parsed.strategyPatch.portfolio?.otherwiseAction, 'defensive');
+  assert.equal(parsed.strategyPatch.defensiveSymbol, 'SIM_D');
+  assert.equal(parsed.strategyPatch.risk?.trailingStopPct, 12);
+  assert.equal(parsed.strategyPatch.risk?.stopLossPct, 10);
+  assert.equal(parsed.strategyPatch.execution?.initialCapital, 50000);
+  assert.equal(parsed.strategyPatch.execution?.idleCashAnnualYieldPct, 4);
+  assert.equal(parsed.strategyPatch.execution?.delaySessions, 2);
+});
+
+test('buildParsedResultFromGemini maps structured rules and enforces conflict guard', () => {
+  const base = createPracticeExampleStrategy();
+  const ok = buildParsedResultFromGemini(
+    {
+      strategyName: 'Gemini Dual Mom',
+      summary: 'Monthly dual momentum with benchmark trend filter.',
+      universe: ['sim_a', 'sim_b', 'sim_c'],
+      frequency: 'monthly',
+      anchor: 'last_trading_day',
+      rankingIndicator: 'skip_return',
+      lookback: 252,
+      skip: 21,
+      direction: 'desc',
+      entryCombinator: 'AND',
+      entryConditions: [{ leftId: 'price_return', leftLookback: 126, op: '>', rightType: 'constant', rightValue: 0 }],
+      regimeConditions: [
+        { leftId: 'close', leftLookback: 1, op: '>', rightType: 'indicator', rightId: 'sma', rightLookback: 200 },
+      ],
+      maxHoldings: 1,
+      weighting: 'equal',
+      stopLossPct: 10,
+      recognizedClauses: [{ clause: '12-1 momentum', mappedTo: 'Skip return (252, skip 21)' }],
+      ambiguities: ['Assumed equal weights.'],
+      conflicts: [],
+      unsupported: [],
+    },
+    'gemini-helium',
+    base,
+    'test prompt'
+  );
+  assert.equal(ok.success, true);
+  assert.equal(ok.source, 'gemini');
+  assert.deepEqual(ok.strategyPatch.universe, ['SIM_A', 'SIM_B', 'SIM_C']);
+  assert.equal(ok.strategyPatch.ranking?.indicator.id, 'skip_return');
+  assert.equal(ok.strategyPatch.entryFilter?.conditions.length, 1);
+  assert.equal(ok.strategyPatch.regimeFilter?.conditions.length, 1);
+  assert.equal(ok.strategyPatch.risk?.stopLossPct, 10);
+
+  const blocked = buildParsedResultFromGemini(
+    {
+      summary: 'Requests shorting.',
+      recognizedClauses: [],
+      ambiguities: [],
+      conflicts: ['Short selling is not supported.'],
+      unsupported: [],
+    },
+    'gemini-helium',
+    base,
+    'short everything'
+  );
+  assert.equal(blocked.success, false);
+  assert.equal(blocked.conflicts.length, 1);
 });
 
 test('Section 08 indicator registry has >= 22 indicators and computes SMA/RSI/Return accurately', () => {

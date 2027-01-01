@@ -213,11 +213,11 @@ async function startServer() {
     }
   });
 
-  // Optional opt-in Gemini strategy parser (Section 07). All core features work without this.
+  // Optional Gemini natural-language strategy interpreter (Section 07). All core features work without this.
   app.post('/api/parse-strategy', async (req, res) => {
     const parsed = geminiParseRequestSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Explicit opt-in confirmation and valid English strategy text are required.' });
+      res.status(400).json({ error: 'Explicit confirmation and valid English strategy text (5–4000 chars) are required.' });
       return;
     }
 
@@ -229,36 +229,122 @@ async function startServer() {
       return;
     }
 
+    const { englishText, universe, availableSymbols, benchmarkSymbol } = parsed.data;
+    const { VALID_INDICATOR_IDS, geminiExtractedStrategySchema } = await import('./src/core/schemas');
+
+    const conditionSchema = {
+      type: 'object',
+      properties: {
+        leftId: { type: 'string', enum: [...VALID_INDICATOR_IDS] },
+        leftLookback: { type: 'integer' },
+        leftLookback2: { type: 'integer' },
+        leftSkip: { type: 'integer' },
+        op: { type: 'string', enum: ['>', '>=', '<', '<=', '==', '!=', 'crosses_above', 'crosses_below'] },
+        rightType: { type: 'string', enum: ['constant', 'indicator'] },
+        rightValue: { type: 'number' },
+        rightId: { type: 'string', enum: [...VALID_INDICATOR_IDS] },
+        rightLookback: { type: 'integer' },
+        rightLookback2: { type: 'integer' },
+      },
+      required: ['leftId', 'leftLookback', 'op', 'rightType'],
+    };
+
+    const schema = {
+      type: 'object',
+      properties: {
+        strategyName: { type: 'string' },
+        summary: { type: 'string' },
+        universe: { type: 'array', items: { type: 'string' } },
+        benchmarkSymbol: { type: 'string' },
+        defensiveSymbol: { type: 'string' },
+        frequency: { type: 'string', enum: ['daily', 'weekly', 'biweekly', 'monthly', 'bimonthly', 'quarterly', 'semiannual', 'annual'] },
+        anchor: { type: 'string', enum: ['last_trading_day', 'first_trading_day', 'monday', 'friday'] },
+        rebalanceMode: { type: 'string', enum: ['full', 'band', 'signal_only'] },
+        bandPct: { type: 'number' },
+        rankingEnabled: { type: 'boolean' },
+        rankingIndicator: { type: 'string', enum: [...VALID_INDICATOR_IDS] },
+        lookback: { type: 'integer' },
+        lookback2: { type: 'integer' },
+        skip: { type: 'integer' },
+        direction: { type: 'string', enum: ['desc', 'asc'] },
+        tieBreaker: { type: 'string', enum: ['alphabetical', 'reverse_alphabetical', 'prior_weight'] },
+        entryCombinator: { type: 'string', enum: ['AND', 'OR'] },
+        entryConditions: { type: 'array', items: conditionSchema },
+        exitCombinator: { type: 'string', enum: ['AND', 'OR'] },
+        exitConditions: { type: 'array', items: conditionSchema },
+        regimeCombinator: { type: 'string', enum: ['AND', 'OR'] },
+        regimeConditions: { type: 'array', items: conditionSchema },
+        maxHoldings: { type: 'integer' },
+        weighting: { type: 'string', enum: ['equal', 'inverse_vol', 'rank', 'momentum'] },
+        maxWeightPct: { type: 'number' },
+        volLookback: { type: 'integer' },
+        otherwiseAction: { type: 'string', enum: ['cash', 'defensive'] },
+        stopLossPct: { type: 'number' },
+        trailingStopPct: { type: 'number' },
+        takeProfitPct: { type: 'number' },
+        timing: { type: 'string', enum: ['next_open', 'next_close'] },
+        delaySessions: { type: 'integer' },
+        fractionalShares: { type: 'boolean' },
+        allInBpsPerSide: { type: 'number' },
+        initialCapital: { type: 'number' },
+        cashReservePct: { type: 'number' },
+        idleCashAnnualYieldPct: { type: 'number' },
+        recognizedClauses: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              clause: { type: 'string' },
+              mappedTo: { type: 'string' },
+            },
+            required: ['clause', 'mappedTo'],
+          },
+        },
+        ambiguities: { type: 'array', items: { type: 'string' } },
+        conflicts: { type: 'array', items: { type: 'string' } },
+        unsupported: { type: 'array', items: { type: 'string' } },
+      },
+      required: ['summary', 'recognizedClauses', 'ambiguities', 'conflicts', 'unsupported'],
+    };
+
+    const contextLines = [
+      universe && universe.length > 0 ? `Current strategy universe: ${universe.join(', ')}` : null,
+      availableSymbols && availableSymbols.length > 0 ? `Available dataset symbols: ${availableSymbols.join(', ')}` : null,
+      benchmarkSymbol ? `Current benchmark: ${benchmarkSymbol}` : null,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const systemInstruction = [
+      'You are the strategy parser for QUANTLAB, a strict long-only, unleveraged, daily-bar quantitative backtesting engine.',
+      'Convert the user’s plain-English investment rules into the requested JSON schema. Only populate fields that are explicitly mentioned or unambiguously implied by the description; omit fields that were not mentioned so existing draft settings are preserved.',
+      'Rules & units:',
+      '- price_return, total_return, skip_return, drawdown, volatility, downside_vol are decimal fractions (e.g. "positive return" => price_return > 0; "10% return" => rightValue: 0.10; "5% drawdown" => drawdown < -0.05).',
+      '- rsi, stochastic_k, roc, cci, bollinger_pctb are in points (e.g. "RSI below 30" => rsi lookback 14 < 30).',
+      '- Convert time expressions to trading sessions: 1 month ≈ 21 sessions, 3 months ≈ 63, 6 months ≈ 126, 9 months ≈ 189, 12 months / 1 year ≈ 252, 1 week ≈ 5.',
+      '- "12-1 momentum" or "12-month return skipping last month" => skip_return with lookback: 252, skip: 21.',
+      '- "close above its 200-day moving average" => leftId: "close", leftLookback: 1, op: ">", rightType: "indicator", rightId: "sma", rightLookback: 200.',
+      '- Portfolio-wide conditions on the benchmark/market/index go into regimeConditions (NOT entryConditions).',
+      '- Instrument selection filters go into entryConditions. Overrides to exit held positions go into exitConditions.',
+      '- Hard conflicts (put in conflicts[]): short selling, leverage, margin, 2x/3x ETFs framed as leverage, options/futures, intraday/minute/tick execution, or filling at the exact same close that generated the signal.',
+      '- Unsupported features (put in unsupported[]): cryptocurrencies, fundamental ratios (P/E, earnings, book value), news/sentiment, macro data not in daily OHLCV, dynamic pairs/market-neutral.',
+      '- Put clarifying questions or assumed defaults into ambiguities[].',
+      '- Provide concise recognizedClauses mapping short verbatim quotes to plain-English rule descriptions.',
+      '- Never output code, formulas, or invented performance claims. Always preserve look-ahead-free execution (default next_open only when timing is mentioned or implied).',
+    ].join('\n');
+
     try {
       const ai = new GoogleGenAI({
         apiKey,
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
 
-      const schema = {
-        type: 'object',
-        properties: {
-          universe: { type: 'array', items: { type: 'string' } },
-          frequency: { type: 'string', enum: ['daily', 'weekly', 'biweekly', 'monthly', 'quarterly', 'annual'] },
-          anchor: { type: 'string', enum: ['last_trading_day', 'first_trading_day', 'friday', 'monday'] },
-          rankingIndicator: { type: 'string', enum: ['price_return', 'total_return', 'volatility', 'rsi', 'vol_adj_momentum', 'sma'] },
-          lookback: { type: 'integer' },
-          direction: { type: 'string', enum: ['desc', 'asc'] },
-          requirePositiveReturn: { type: 'boolean' },
-          maxHoldings: { type: 'integer' },
-          weighting: { type: 'string', enum: ['equal', 'inverse_vol', 'rank'] },
-          timing: { type: 'string', enum: ['next_open', 'next_close'] },
-          notes: { type: 'string' },
-        },
-        required: ['frequency', 'maxHoldings', 'timing'],
-      };
-
       const interaction = await ai.interactions.create({
         model: 'gemini-helium',
         store: false,
-        system_instruction:
-          'Extract long-only, unleveraged quantitative investment strategy parameters from the user description into the requested JSON schema. Never output code or formulas. Never compute financial returns.',
-        input: parsed.data.englishText,
+        system_instruction: systemInstruction,
+        generation_config: { thinking_level: 'low' },
+        input: contextLines ? `${contextLines}\n\nStrategy description:\n${englishText}` : englishText,
         response_format: {
           type: 'text',
           mime_type: 'application/json',
@@ -266,13 +352,45 @@ async function startServer() {
         } as unknown as Record<string, unknown>,
       });
 
-      const outputs = (interaction as unknown as { outputs?: Array<{ text?: string }> }).outputs ?? [];
-      const textOut = outputs.find((o) => typeof o.text === 'string')?.text ?? '{}';
-      const extracted = JSON.parse(textOut);
-      res.json({ extracted, model: 'gemini-helium' });
+      const rawText = interaction.output_text?.trim();
+      if (!rawText) {
+        res.status(502).json({ error: 'Gemini returned an empty response. Try rephrasing or use Parse Locally.' });
+        return;
+      }
+
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(rawText);
+      } catch {
+        res.status(502).json({ error: 'Gemini returned malformed JSON. Try again or use Parse Locally.' });
+        return;
+      }
+
+      const validated = geminiExtractedStrategySchema.safeParse(decoded);
+      if (!validated.success) {
+        res.status(502).json({
+          error: `Gemini response did not match strategy schema (${validated.error.issues[0]?.path.join('.') || 'invalid'}).`,
+        });
+        return;
+      }
+
+      res.json({ extracted: validated.data, model: 'gemini-helium' });
     } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown error';
+      if (/403|PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+        res.status(403).json({
+          error: 'Gemini API key error. Please check your GEMINI_API_KEY in Settings > Secrets, or use Parse Locally.',
+        });
+        return;
+      }
+      if (/429|RESOURCE_EXHAUSTED/i.test(msg)) {
+        res.status(429).json({
+          error: 'Gemini quota reached. Try again shortly or use Parse Locally.',
+        });
+        return;
+      }
       res.status(502).json({
-        error: err instanceof Error ? `Gemini parser unavailable: ${err.message}` : 'Gemini parser failed.',
+        error: `Gemini parser unavailable: ${msg}`,
       });
     }
   });
