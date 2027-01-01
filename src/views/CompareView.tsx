@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
-import { Info } from 'lucide-react';
+import { Check, PanelRightOpen } from 'lucide-react';
 import {
   buildComparisonMatrix,
   escapeTooltipHtml,
@@ -9,7 +9,7 @@ import {
 import { fmtCurrency, fmtPct, fmtPp, fmtRatio } from '../core/format';
 import type { BacktestRun } from '../core/types';
 import { EChartBox, buildCrosshairConfig, readChartTheme, readCssVar } from '../components/EChartBox';
-import { StrategyHoverCard } from '../components/StrategyHoverCard';
+import { StrategyPreviewDrawer } from '../components/StrategyPreviewDrawer';
 import { useApp } from '../store/AppContext';
 
 const SERIES_VARS = ['--ql-series-1', '--ql-series-2', '--ql-series-3', '--ql-series-4'];
@@ -70,6 +70,7 @@ const METRIC_GROUPS: MetricGroupDef[] = [
 export function CompareView() {
   const { workspaceRuns, compareRunIds, toggleCompareRun, resolvedTheme, selectRun, setRoute } = useApp();
   const [diffsOnly, setDiffsOnly] = useState(false);
+  const [previewRunId, setPreviewRunId] = useState<string | null>(null);
 
   const selected = useMemo(
     () =>
@@ -79,6 +80,13 @@ export function CompareView() {
     [compareRunIds, workspaceRuns]
   );
 
+  const previewRun = useMemo(
+    () => (previewRunId ? workspaceRuns.find((r) => r.id === previewRunId) ?? null : null),
+    [previewRunId, workspaceRuns]
+  );
+
+  const previewIdx = previewRun ? compareRunIds.indexOf(previewRun.id) : -1;
+  const previewColor = previewIdx >= 0 ? `var(${SERIES_VARS[previewIdx % 4]})` : 'var(--ql-accent)';
   const baselineRun = selected[0] ?? null;
 
   const mixedVersions = useMemo(() => {
@@ -167,7 +175,6 @@ export function CompareView() {
           let html = `<div style="min-width:340px;max-width:460px;font-family:inherit;">`;
           html += `<div style="font-size:11px;font-family:monospace;color:${textMuted};margin-bottom:6px;border-bottom:1px solid ${border};padding-bottom:4px;">${escapeTooltipHtml(dt)} · Normalized Growth (Start = 100)</div>`;
 
-          // Benchmark row
           if (benchIdx !== undefined && benchPct !== null) {
             const bSign = benchPct >= 0 ? '+' : '';
             html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:6px;font-size:11px;color:${textSec};">`;
@@ -230,7 +237,7 @@ export function CompareView() {
         <div>
           <h1 className="text-[22px] font-semibold text-[var(--ql-text)]">Compare Runs</h1>
           <p className="text-[13px] text-[var(--ql-text-secondary)]">
-            Select up to four saved runs to compare normalized wealth, performance metrics, and every rule category. Hover any run for its full specification breakdown.
+            Compare up to four saved runs side by side. Click any run to open its full 8-category specification preview on the right.
           </p>
         </div>
         <span className="text-[11px] text-[var(--ql-text-muted)] font-mono-id">
@@ -238,14 +245,14 @@ export function CompareView() {
         </span>
       </div>
 
-      {/* Run picker with concise signatures & rich hover cards */}
-      <div className="ql-surface rounded-[8px] p-3.5 space-y-2">
-        <div className="flex items-center justify-between gap-2">
+      {/* Run picker: checkbox toggles comparison, card click opens side preview */}
+      <div className="ql-surface rounded-[8px] p-3.5 space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="text-[12px] font-medium text-[var(--ql-text-secondary)]">
             Saved Runs ({workspaceRuns.length})
           </div>
           <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ql-text-muted)]">
-            <Info className="w-3 h-3" /> Hover any run card to inspect all 8 rule categories
+            <PanelRightOpen className="w-3 h-3" /> Click a run to preview on the side · check box to compare
           </div>
         </div>
         {workspaceRuns.length === 0 ? (
@@ -255,47 +262,58 @@ export function CompareView() {
             {workspaceRuns.map((r) => {
               const idx = compareRunIds.indexOf(r.id);
               const checked = idx >= 0;
+              const isPreviewing = previewRunId === r.id;
               const colorVar = checked ? `var(${SERIES_VARS[idx % 4]})` : undefined;
               const tag = getRunQuickTag(r);
               return (
-                <StrategyHoverCard
+                <div
                   key={r.id}
-                  run={r}
-                  accentColor={colorVar}
-                  baselineRun={checked && idx > 0 ? baselineRun : null}
-                  className="w-full"
+                  className={`group rounded-[6px] border transition-colors flex items-stretch ${
+                    isPreviewing
+                      ? 'border-[var(--ql-accent)] ring-1 ring-[var(--ql-accent)]/40 bg-[var(--ql-accent-soft)]'
+                      : checked
+                      ? 'border-[var(--ql-accent)]/60 bg-[var(--ql-accent-soft)]'
+                      : 'border-[var(--ql-border)] bg-[var(--ql-canvas)] hover:border-[var(--ql-text-muted)]'
+                  }`}
                 >
                   <button
                     type="button"
                     onClick={() => toggleCompareRun(r.id)}
-                    className={`w-full text-left px-3 py-2 rounded-[6px] border transition-colors flex flex-col gap-1 ${
-                      checked
-                        ? 'border-[var(--ql-accent)] bg-[var(--ql-accent-soft)] text-[var(--ql-text)]'
-                        : 'border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-border-strong,var(--ql-border))]'
-                    }`}
+                    aria-label={checked ? `Remove ${r.name} from comparison` : `Add ${r.name} to comparison`}
+                    aria-pressed={checked}
+                    className="px-2.5 flex items-center justify-center border-r border-[var(--ql-border-subtle)] shrink-0 hover:bg-[var(--ql-raised)]/60 rounded-l-[5px]"
+                  >
+                    <span
+                      className="w-3.5 h-3.5 rounded-[3px] border flex items-center justify-center transition-colors"
+                      style={{
+                        backgroundColor: colorVar ?? 'transparent',
+                        borderColor: colorVar ?? 'var(--ql-border)',
+                      }}
+                    >
+                      {checked && <Check className="w-2.5 h-2.5 text-[#111] stroke-[3]" />}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewRunId((prev) => (prev === r.id ? null : r.id))}
+                    className="flex-1 min-w-0 text-left px-3 py-2 flex flex-col gap-1"
                   >
                     <div className="flex items-center justify-between gap-2 min-w-0">
-                      <span className="inline-flex items-center gap-2 min-w-0">
-                        <span
-                          className="w-2.5 h-2.5 rounded-[2px] shrink-0 border border-[var(--ql-border)]"
-                          style={{ backgroundColor: colorVar ?? 'transparent' }}
-                        />
-                        <span className={`text-[12px] truncate ${checked ? 'font-semibold text-[var(--ql-text)]' : 'font-medium'}`}>
-                          {r.name}
-                        </span>
+                      <span className={`text-[12px] truncate ${checked || isPreviewing ? 'font-semibold text-[var(--ql-text)]' : 'font-medium text-[var(--ql-text-secondary)] group-hover:text-[var(--ql-text)]'}`}>
+                        {r.name}
                       </span>
                       <span className="font-mono-id text-[11px] font-medium text-[var(--ql-text)] shrink-0">
                         {fmtPct(r.metrics.cagr)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono-id text-[var(--ql-text-muted)] pl-4">
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono-id text-[var(--ql-text-muted)]">
                       <span className="truncate">{tag}</span>
                       <span className="shrink-0">
                         {r.provenance.startDate.slice(0, 4)}–{r.provenance.endDate.slice(0, 4)}
                       </span>
                     </div>
                   </button>
-                </StrategyHoverCard>
+                </div>
               );
             })}
           </div>
@@ -316,20 +334,20 @@ export function CompareView() {
               <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">Normalized Growth Index (Start = 100)</h2>
               <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ql-text-secondary)]">
                 {selected.map((r, idx) => (
-                  <StrategyHoverCard
+                  <button
                     key={r.id}
-                    run={r}
-                    accentColor={`var(${SERIES_VARS[idx % 4]})`}
-                    baselineRun={idx > 0 ? baselineRun : null}
+                    type="button"
+                    onClick={() => setPreviewRunId(r.id)}
+                    className={`inline-flex items-center gap-1.5 hover:text-[var(--ql-text)] transition-colors ${
+                      previewRunId === r.id ? 'underline decoration-[var(--ql-accent)] underline-offset-4' : ''
+                    }`}
                   >
-                    <span className="inline-flex items-center gap-1.5 cursor-help border-b border-dotted border-transparent hover:border-[var(--ql-border)]">
-                      <span className="w-3 h-0.5" style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }} />
-                      <span className="text-[var(--ql-text)] font-medium">{r.name}</span>
-                      <span className="hidden lg:inline font-mono-id text-[10px] text-[var(--ql-text-muted)]">
-                        ({getRunQuickTag(r).split(' · ').slice(0, 2).join(' · ')})
-                      </span>
+                    <span className="w-3 h-0.5 shrink-0" style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }} />
+                    <span className="text-[var(--ql-text)] font-medium">{r.name}</span>
+                    <span className="hidden lg:inline font-mono-id text-[10px] text-[var(--ql-text-muted)]">
+                      ({getRunQuickTag(r).split(' · ').slice(0, 2).join(' · ')})
                     </span>
-                  </StrategyHoverCard>
+                  </button>
                 ))}
               </div>
             </div>
@@ -346,32 +364,22 @@ export function CompareView() {
                   <th className="px-4 py-2.5 text-left font-medium w-[220px]">Metric</th>
                   {selected.map((r, idx) => (
                     <th key={r.id} className="px-4 py-2.5 text-right font-medium">
-                      <StrategyHoverCard
-                        run={r}
-                        accentColor={`var(${SERIES_VARS[idx % 4]})`}
-                        baselineRun={idx > 0 ? baselineRun : null}
-                        className="justify-end"
+                      <button
+                        type="button"
+                        onClick={() => setPreviewRunId(r.id)}
+                        className="ml-auto flex flex-col items-end gap-0.5 text-right hover:text-[var(--ql-accent)] transition-colors"
                       >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            selectRun(r.id);
-                            setRoute('overview');
-                          }}
-                          className="flex flex-col items-end gap-0.5 text-right hover:text-[var(--ql-accent)] transition-colors"
-                        >
-                          <div className="flex items-center justify-end gap-1.5">
-                            <span
-                              className="w-2 h-2 rounded-[2px] shrink-0"
-                              style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
-                            />
-                            <span className="text-[var(--ql-text)] hover:underline leading-tight">{r.name}</span>
-                          </div>
-                          <div className="text-[10px] font-normal font-mono-id text-[var(--ql-text-muted)]">
-                            {getRunQuickTag(r)}
-                          </div>
-                        </button>
-                      </StrategyHoverCard>
+                        <span className={`text-[var(--ql-text)] leading-tight max-w-[260px] ${previewRunId === r.id ? 'underline decoration-[var(--ql-accent)] underline-offset-2' : 'hover:underline'}`}>
+                          <span
+                            className="inline-block w-2 h-2 rounded-[2px] mr-1.5 align-middle"
+                            style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
+                          />
+                          {r.name}
+                        </span>
+                        <span className="text-[10px] font-normal font-mono-id text-[var(--ql-text-muted)]">
+                          {getRunQuickTag(r)}
+                        </span>
+                      </button>
                     </th>
                   ))}
                 </tr>
@@ -428,13 +436,17 @@ export function CompareView() {
                       <th className="px-4 py-2 text-left font-medium w-[200px]">Category / Setting</th>
                       {selected.map((r, idx) => (
                         <th key={r.id} className="px-4 py-2 text-left font-medium min-w-[180px]">
-                          <span className="inline-flex items-center gap-1.5 text-[var(--ql-text)]">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewRunId(r.id)}
+                            className="inline-flex items-center gap-1.5 text-[var(--ql-text)] hover:underline text-left"
+                          >
                             <span
                               className="w-2 h-2 rounded-[2px] shrink-0"
                               style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
                             />
-                            <span className="truncate max-w-[210px]">{r.name}</span>
-                          </span>
+                            <span className="truncate max-w-[230px]">{r.name}</span>
+                          </button>
                         </th>
                       ))}
                     </tr>
@@ -450,6 +462,22 @@ export function CompareView() {
           </div>
         </>
       )}
+
+      {/* Sleek click-to-preview slide-over drawer */}
+      <StrategyPreviewDrawer
+        run={previewRun}
+        accentColor={previewColor}
+        baselineRun={baselineRun}
+        isSelectedForCompare={previewRun ? compareRunIds.includes(previewRun.id) : false}
+        canAddToCompare={compareRunIds.length < 4}
+        onToggleCompare={() => previewRun && toggleCompareRun(previewRun.id)}
+        onOpenOverview={() => {
+          if (!previewRun) return;
+          selectRun(previewRun.id);
+          setRoute('overview');
+        }}
+        onClose={() => setPreviewRunId(null)}
+      />
     </div>
   );
 }
