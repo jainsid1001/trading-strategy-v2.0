@@ -8,8 +8,13 @@ import { computeStrategyCacheKey, runBacktest } from '../core/engine';
 import { diffStrategies, type StrategyDiffItem } from '../core/parser';
 import { runAllEngineChecks } from '../core/checks';
 import { makeId } from '../core/rng';
+import { loadRealMarketDataset, REAL_MARKET_DATASET_ID } from '../core/realMarketData';
 import { generatePracticeDataset } from '../core/synthetic';
-import { createOriginalPlaceholderStrategy, createPracticeExampleStrategy } from '../core/templates';
+import {
+  createOriginalPlaceholderStrategy,
+  createPracticeExampleStrategy,
+  createRealMarketMomentumStrategy,
+} from '../core/templates';
 import type {
   AppSettings,
   BacktestRun,
@@ -151,17 +156,19 @@ interface AppContextValue {
 
 const AppContext = createContext<AppContextValue | null>(null);
 const INITIAL_PRACTICE_RUN_ID = 'run_practice_initial';
+const INITIAL_ETF_RUN_ID = 'run_etf_initial';
 let initialSeedPromise: Promise<BacktestRun> | null = null;
+let initialEtfSeedPromise: Promise<BacktestRun> | null = null;
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false);
-  const [workspace, setWorkspaceState] = useState<WorkspaceId>('practice');
+  const [workspace, setWorkspaceState] = useState<WorkspaceId>('research');
   const [route, setRoute] = useState<NavRoute>('overview');
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [systemDark, setSystemDark] = useState(true);
 
   const [datasets, setDatasets] = useState<Dataset[]>([]);
-  const [activeDatasetId, setActiveDatasetId] = useState<string>('ds_practice_default');
+  const [activeDatasetId, setActiveDatasetId] = useState<string>(REAL_MARKET_DATASET_ID);
   const [strategies, setStrategies] = useState<StrategyDefinition[]>([]);
   const [activeStrategyId, setActiveStrategyId] = useState<string | null>(null);
   const [draftStrategy, setDraftStrategy] = useState<StrategyDefinition | null>(null);
@@ -279,12 +286,35 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       loadedDatasets = [practiceDs, ...loadedDatasets];
     }
 
-    // Ensure Practice example strategy & Original awaiting-rules strategy exist
+    // Ensure real historical ETF dataset (1995-2016, Yahoo Finance) is loaded from the bundled snapshot
+    let realDs = loadedDatasets.find((d) => d.meta.id === REAL_MARKET_DATASET_ID) ?? null;
+    try {
+      const freshRealDs = await loadRealMarketDataset();
+      if (
+        !realDs ||
+        realDs.meta.fingerprint !== freshRealDs.meta.fingerprint ||
+        realDs.meta.adjustmentConvention !== freshRealDs.meta.adjustmentConvention
+      ) {
+        await db.putDataset(freshRealDs);
+        loadedDatasets = [freshRealDs, ...loadedDatasets.filter((d) => d.meta.id !== REAL_MARKET_DATASET_ID)];
+        realDs = freshRealDs;
+      }
+    } catch {
+      // Keep any cached IndexedDB copy if the static file fetch fails offline
+    }
+
+    // Ensure Practice example, Real ETF starter, & Original awaiting-rules strategies exist
     let practiceStrat = loadedStrategies.find((s) => s.id === 'strat_practice_example');
     if (!practiceStrat) {
       practiceStrat = createPracticeExampleStrategy();
       await db.putStrategy(practiceStrat);
       loadedStrategies = [practiceStrat, ...loadedStrategies];
+    }
+    let etfStrat = loadedStrategies.find((s) => s.id === 'strat_etf_momentum');
+    if (!etfStrat) {
+      etfStrat = createRealMarketMomentumStrategy();
+      await db.putStrategy(etfStrat);
+      loadedStrategies = [etfStrat, ...loadedStrategies];
     }
     if (!loadedStrategies.some((s) => s.id === 'strat_original_owner')) {
       const orig = createOriginalPlaceholderStrategy();
@@ -330,6 +360,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    // First launch: run the real ETF momentum strategy through the production engine (idempotent across StrictMode)
+    if (realDs) {
+      const hasCanonicalEtfRun = loadedRuns.some((r) => r.id === INITIAL_ETF_RUN_ID);
+      if (!hasCanonicalEtfRun) {
+        if (!initialEtfSeedPromise) {
+          const activeRealDs = realDs;
+          const activeEtfStrat = etfStrat;
+          initialEtfSeedPromise = (async () => {
+            const run = runBacktest(activeEtfStrat, activeRealDs, {
+              runType: 'variant',
+              runName: 'US Multi-Asset ETF Momentum (Initial)',
+            });
+            const canonical: BacktestRun = { ...run, id: INITIAL_ETF_RUN_ID };
+            await db.putRun(canonical);
+            return canonical;
+          })().finally(() => {
+            initialEtfSeedPromise = null;
+          });
+        }
+        const initialEtfRun = await initialEtfSeedPromise;
+        if (!loadedRuns.some((r) => r.id === initialEtfRun.id)) {
+          loadedRuns = [initialEtfRun, ...loadedRuns];
+        }
+      }
+    }
+
     setSettings(loadedSettings);
     setBudgets(loadedBudgets);
     setLayouts(loadedLayouts);
@@ -342,11 +398,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLedger(loadedLedger);
     setForwardTests(loadedForward);
 
-    const safeWs = lastWs === 'locked' ? 'practice' : lastWs;
+    // Default to Research (real market data) when real ETF data is present
+    const safeWs = lastWs === 'locked' ? (realDs ? 'research' : 'practice') : lastWs;
     setWorkspaceState(safeWs);
 
     const wsStrat =
-      loadedStrategies.find((s) => s.workspace === safeWs && !s.status.includes('archived')) ?? practiceStrat;
+      loadedStrategies.find((s) => s.workspace === safeWs && s.status === 'active') ??
+      loadedStrategies.find((s) => s.workspace === safeWs && s.status !== 'archived' && s.status !== 'awaiting_rules') ??
+      loadedStrategies.find((s) => s.workspace === safeWs && s.status !== 'archived') ??
+      (safeWs === 'research' ? etfStrat : practiceStrat);
     setActiveStrategyId(wsStrat.id);
 
     const savedDraft = await db.getDraft(wsStrat.id);
@@ -365,8 +425,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setCompareRunIds(wsRuns.slice(0, 2).map((r) => r.id));
 
     const wsDs =
+      (safeWs === 'research' ? realDs : null) ??
       loadedDatasets.find((d) => d.meta.workspace === safeWs) ??
-      (safeWs === 'practice' ? practiceDs : null);
+      (safeWs === 'practice' ? practiceDs : realDs);
     setActiveDatasetId(wsDs?.meta.id ?? (safeWs === 'practice' ? practiceDs.meta.id : ''));
 
     setReady(true);
@@ -427,7 +488,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setActiveRunId(wsRuns[0]?.id ?? null);
       setCompareRunIds(wsRuns.slice(0, 2).map((r) => r.id));
 
-      const wsStrat = strategies.find((s) => s.workspace === ws && s.status !== 'archived') ?? null;
+      const wsStrat =
+        strategies.find((s) => s.workspace === ws && s.status === 'active') ??
+        strategies.find((s) => s.workspace === ws && s.status !== 'archived' && s.status !== 'awaiting_rules') ??
+        strategies.find((s) => s.workspace === ws && s.status !== 'archived') ??
+        null;
       if (wsStrat) {
         setActiveStrategyId(wsStrat.id);
         const savedDraft = await db.getDraft(wsStrat.id);
@@ -436,7 +501,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         setUndoStack([]);
         setRedoStack([]);
       }
-      const wsDs = datasets.find((d) => d.meta.workspace === ws) ?? null;
+      const wsDs =
+        (ws === 'research' ? datasets.find((d) => d.meta.id === REAL_MARKET_DATASET_ID) : null) ??
+        datasets.find((d) => d.meta.workspace === ws) ??
+        null;
       setActiveDatasetId(wsDs?.meta.id ?? '');
     },
     [runs, strategies, datasets]
@@ -636,8 +704,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const removeDataset = useCallback(
     async (id: string) => {
-      if (id === 'ds_practice_default') {
-        showToast('The built-in synthetic practice dataset cannot be deleted.', 'error');
+      if (id === 'ds_practice_default' || id === REAL_MARKET_DATASET_ID) {
+        showToast('Built-in datasets cannot be deleted.', 'error');
         return;
       }
       await db.deleteDataset(id);

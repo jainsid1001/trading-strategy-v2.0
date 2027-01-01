@@ -16,6 +16,7 @@ import {
   exportTradesCsv,
 } from '../core/export';
 import { fmtDateShort, fmtInt } from '../core/format';
+import { REAL_MARKET_ATTRIBUTION, REAL_MARKET_DATASET_ID } from '../core/realMarketData';
 import { generateScalableSyntheticUniverse } from '../core/synthetic';
 import { STRATEGY_TEMPLATES } from '../core/templates';
 import { StatusLabel } from '../components/StatusLabel';
@@ -128,7 +129,7 @@ export function LibraryView() {
                       <button type="button" onClick={() => duplicateStrategy(s)} className="ql-btn ql-btn-xs ql-btn-ghost" title="Duplicate">
                         <Copy className="w-3.5 h-3.5" />
                       </button>
-                      {s.id !== 'strat_practice_example' && s.id !== 'strat_original_owner' && (
+                      {s.id !== 'strat_practice_example' && s.id !== 'strat_original_owner' && s.id !== 'strat_etf_momentum' && (
                         <button type="button" onClick={() => archiveStrategy(s.id)} className="ql-btn ql-btn-xs ql-btn-ghost text-[var(--ql-negative)]" title="Archive">
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -398,7 +399,7 @@ export function LibraryView() {
 
           <div className="ql-surface rounded-[8px] p-4 space-y-3">
             <h2 className="text-[14px] font-semibold">Date-Bounded Provider Connector</h2>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[12px]">
+            <div className="grid grid-cols-2 gap-2 text-[12px]">
               <select value={provider} onChange={(e) => setProvider(e.target.value as typeof provider)} className="ql-input">
                 <option value="fixture">Fixture (offline)</option>
                 <option value="stooq">Stooq (public CSV)</option>
@@ -480,7 +481,7 @@ export function LibraryView() {
                     <button type="button" onClick={() => setActiveDatasetId(d.meta.id)} className="ql-btn ql-btn-xs">
                       {activeDataset?.meta.id === d.meta.id ? 'Active' : 'Use'}
                     </button>
-                    {d.meta.id !== 'ds_practice_default' && (
+                    {d.meta.id !== 'ds_practice_default' && d.meta.id !== REAL_MARKET_DATASET_ID && (
                       <button type="button" onClick={() => removeDataset(d.meta.id)} className="ql-btn ql-btn-xs ql-btn-ghost text-[var(--ql-negative)]">
                         Delete
                       </button>
@@ -490,6 +491,22 @@ export function LibraryView() {
               ))}
             </tbody>
           </table>
+        </div>
+
+        <div className="ql-surface rounded-[8px] p-4 space-y-2 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">Market Data Sources & Attribution</h2>
+            <span className="font-mono-id text-[11px] text-[var(--ql-text-muted)]">{REAL_MARKET_ATTRIBUTION.coverage}</span>
+          </div>
+          <p className="text-[var(--ql-text-secondary)]">
+            <strong>Primary provider:</strong> {REAL_MARKET_ATTRIBUTION.provider} — {REAL_MARKET_ATTRIBUTION.apiNote}. Stored locally in the codebase (<span className="font-mono-id">/public/data/market_data_1995_2016.json</span>) for deterministic, offline research.
+          </p>
+          <p className="text-[var(--ql-text-secondary)]">
+            <strong>ETF sponsors:</strong> {REAL_MARKET_ATTRIBUTION.issuers.join(' · ')}.
+          </p>
+          <p className="text-[var(--ql-text-muted)]">
+            {REAL_MARKET_ATTRIBUTION.disclaimer} Full documentation: <span className="font-mono-id">{REAL_MARKET_ATTRIBUTION.attributionFile}</span>.
+          </p>
         </div>
       </div>
     );

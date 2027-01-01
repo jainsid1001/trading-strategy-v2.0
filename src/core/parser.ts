@@ -56,12 +56,21 @@ function parseCapitalToken(text: string): number | null {
   return raw >= 100 ? raw : null;
 }
 
+export interface ParseOptions {
+  replaceUnspecified?: boolean;
+}
+
 /**
  * Deterministic local English-to-StrategySchema parser.
  * Handles the full Practice example plus common momentum, trend, regime, stop-loss, weighting, and schedule variations.
  * Never executes arbitrary expressions or calls an external model.
  */
-export function parseEnglishStrategy(text: string, base: StrategyDefinition): ParsedEnglishResult {
+export function parseEnglishStrategy(
+  text: string,
+  base: StrategyDefinition,
+  options: ParseOptions = {}
+): ParsedEnglishResult {
+  const replaceUnspecified = options.replaceUnspecified ?? false;
   const recognized: Array<{ clause: string; mappedTo: string }> = [];
   const unanswered: string[] = [];
   const conflicts: string[] = [];
@@ -191,8 +200,9 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
   const skipMomMatch = text.match(/\b(\d+)[- ](\d+)\s+(?:month\s+)?momentum\b/i);
   const retMatch = text.match(/(\d+)[- ]?(session|day|trading day)s?\s+(price|total)?\s*return/i);
   const monthRetMatch = text.match(/(\d+)[- ]?months?\s+(price|total)?\s*(return|momentum)/i);
+  const casualGainMatch = text.match(/(?:went up|gained|rose|best performer|top performer|strongest)[^.]{0,30}?(?:last|past)\s+(\d+)\s+(month|week|day|session|year)s?/i);
   const smaMatch = text.match(/(\d+)[- ]?(session|day|trading day)?\s*(sma|ema|wma|simple moving average|exponential moving average|moving average)/i);
-  const volMatch = text.match(/(\d+)[- ]?(session|day|month)?\s*vol(?:atility)?/i);
+  const volMatch = text.match(/(\d+)[- ]?(session|day|month)?\s*vol(?:atility)?|least volatile(?:\s+\w+){0,3}\s+over\s+(\d+)\s*(session|day|month)s?|lowest vol(?:atility)?(?:\s+\w+){0,3}\s+over\s+(\d+)\s*(session|day|month)s?/i);
   const rsiMatch = text.match(/(\d+)[- ]?(?:session|day)?\s*rsi\b|\brsi\s*\(\s*(\d+)\s*\)/i);
   const sharpeMatch = text.match(/(\d+)[- ]?(session|day|month)?\s*(?:rolling\s+)?sharpe/i);
   const volAdjMatch = text.match(/vol(?:atility)?[- ]adj(?:usted)?\s+momentum/i);
@@ -247,9 +257,22 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
       clause: monthRetMatch[0],
       mappedTo: `Rank by price return (~${lb} sessions / ${months}M), ${ranking.direction === 'desc' ? 'highest first' : 'lowest first'}`,
     });
+  } else if (casualGainMatch) {
+    const raw = Math.max(1, Number(casualGainMatch[1]));
+    const unit = casualGainMatch[2].toLowerCase();
+    const lb = unit === 'year' ? raw * 252 : unit === 'month' ? raw * 21 : unit === 'week' ? raw * 5 : raw;
+    ranking.enabled = true;
+    ranking.indicator = { id: 'price_return', lookback: lb };
+    ranking.direction = 'desc';
+    deps.add(`${lb} sessions warm-up history`);
+    recognized.push({
+      clause: casualGainMatch[0],
+      mappedTo: `Rank by price return (${lb} sessions), highest first`,
+    });
   } else if (volMatch && /rank|lowest vol|low vol|least volatile/i.test(text)) {
-    const raw = Number(volMatch[1]);
-    const lb = (volMatch[2] ?? '').toLowerCase() === 'month' ? raw * 21 : raw;
+    const raw = Number(volMatch[1] || volMatch[3] || volMatch[5]);
+    const unit = (volMatch[2] || volMatch[4] || volMatch[6] || '').toLowerCase();
+    const lb = unit === 'month' ? raw * 21 : raw;
     ranking.enabled = true;
     ranking.indicator = { id: 'volatility', lookback: Math.max(5, lb) };
     ranking.direction = 'asc';
@@ -277,7 +300,7 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
   const entryConditions: RuleCondition[] = [];
   const regimeConditions: RuleCondition[] = [];
 
-  if (/positive returns?|return\s*(>|greater than|above)\s*0/i.test(text)) {
+  if (/positive\s+(?:(?:\d+|one|three|six|twelve)[-\s]?(?:day|session|week|month|year|d|m)?\s+)?(?:price\s+|total\s+|trailing\s+|abs(?:olute)?\s+)?returns?|return\s*(?:>|greater than|above)\s*0/i.test(text)) {
     entryConditions.push({
       id: 'cond_pos_ret',
       left: { ...ranking.indicator },
@@ -287,7 +310,7 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
       enabled: true,
     });
     recognized.push({
-      clause: 'positive returns',
+      clause: 'positive return filter',
       mappedTo: `Filter: ${formatIndicatorLabel(ranking.indicator)} > 0%`,
     });
   }
@@ -348,22 +371,29 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
     }
   }
 
-  if (entryConditions.length > 0) {
+  if (entryConditions.length > 0 || replaceUnspecified) {
     patch.entryFilter = { id: 'grp_entry', combinator: 'AND', conditions: entryConditions };
   }
-  if (regimeConditions.length > 0) {
+  if (replaceUnspecified) {
+    patch.exitFilter = { id: 'grp_exit', combinator: 'OR', conditions: [] };
+  }
+  if (regimeConditions.length > 0 || replaceUnspecified) {
     patch.regimeFilter = { id: 'grp_regime', combinator: 'AND', conditions: regimeConditions };
   }
 
   // 5. Max holdings
   const portfolio = { ...base.portfolio };
   const holdMatch = text.match(/(?:select|hold|buy|pick|top)\s+(?:up to\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty)\b/i);
+  const singleHoldMatch = text.match(/\b(?:buy|hold|pick|select)\s+the\s+(?:single\s+)?(?:stock|asset|etf|fund|security|winner|best performer|top performer)\b/i);
   if (holdMatch) {
     const count = parseSmallNumber(holdMatch[1]);
     if (count !== null) {
       portfolio.maxHoldings = count;
       recognized.push({ clause: holdMatch[0], mappedTo: `Max holdings: ${count}` });
     }
+  } else if (singleHoldMatch) {
+    portfolio.maxHoldings = 1;
+    recognized.push({ clause: singleHoldMatch[0], mappedTo: 'Max holdings: 1' });
   } else {
     unanswered.push('Number of holdings not detected; retaining current max holdings.');
   }
@@ -397,11 +427,13 @@ export function parseEnglishStrategy(text: string, base: StrategyDefinition): Pa
   patch.portfolio = portfolio;
 
   // 6. Risk controls (stop loss, trailing stop, take profit)
-  const risk = { ...base.risk };
-  let riskChanged = false;
-  const stopMatch = text.match(/(\d+(?:\.\d+)?)\s*%\s*stop[- ]?loss|stop[- ]?loss\s*(?:of|at)?\s*(\d+(?:\.\d+)?)\s*%/i);
+  const risk = replaceUnspecified
+    ? { ...base.risk, stopLossPct: null, trailingStopPct: null, takeProfitPct: null }
+    : { ...base.risk };
+  let riskChanged = replaceUnspecified;
+  const stopMatch = text.match(/(\d+(?:\.\d+)?)\s*%\s*stop[- ]?loss|stop[- ]?loss\s*(?:of|at)?\s*(\d+(?:\.\d+)?)\s*%|(?:drops?|falls?|down|loses?)\s+(?:by\s+)?(\d+(?:\.\d+)?)\s*%/i);
   if (stopMatch) {
-    const pct = Number(stopMatch[1] || stopMatch[2]);
+    const pct = Number(stopMatch[1] || stopMatch[2] || stopMatch[3]);
     if (pct >= 1 && pct <= 95) {
       risk.stopLossPct = pct;
       riskChanged = true;
@@ -528,8 +560,10 @@ export function buildParsedResultFromGemini(
   extracted: GeminiExtractedStrategy,
   modelName: string,
   base: StrategyDefinition,
-  rawText: string
+  rawText: string,
+  options: ParseOptions = {}
 ): ParsedEnglishResult {
+  const replaceUnspecified = options.replaceUnspecified ?? false;
   const deps = new Set<string>(['Daily OHLCV bars']);
   const patch: Partial<StrategyDefinition> = {
     englishText: rawText,
@@ -585,7 +619,7 @@ export function buildParsedResultFromGemini(
   }
 
   const entryConds = mapGeminiConditions(extracted.entryConditions, 'gem_entry');
-  if (entryConds.length > 0) {
+  if (entryConds.length > 0 || replaceUnspecified) {
     patch.entryFilter = {
       id: 'grp_entry',
       combinator: extracted.entryCombinator ?? 'AND',
@@ -598,7 +632,7 @@ export function buildParsedResultFromGemini(
   }
 
   const exitConds = mapGeminiConditions(extracted.exitConditions, 'gem_exit');
-  if (exitConds.length > 0) {
+  if (exitConds.length > 0 || replaceUnspecified) {
     patch.exitFilter = {
       id: 'grp_exit',
       combinator: extracted.exitCombinator ?? 'OR',
@@ -607,7 +641,7 @@ export function buildParsedResultFromGemini(
   }
 
   const regimeConds = mapGeminiConditions(extracted.regimeConditions, 'gem_regime');
-  if (regimeConds.length > 0) {
+  if (regimeConds.length > 0 || replaceUnspecified) {
     patch.regimeFilter = {
       id: 'grp_regime',
       combinator: extracted.regimeCombinator ?? 'AND',
@@ -636,15 +670,18 @@ export function buildParsedResultFromGemini(
   }
 
   if (
+    replaceUnspecified ||
     extracted.stopLossPct !== undefined ||
     extracted.trailingStopPct !== undefined ||
     extracted.takeProfitPct !== undefined
   ) {
     patch.risk = {
       ...base.risk,
-      ...(extracted.stopLossPct !== undefined ? { stopLossPct: extracted.stopLossPct } : {}),
-      ...(extracted.trailingStopPct !== undefined ? { trailingStopPct: extracted.trailingStopPct } : {}),
-      ...(extracted.takeProfitPct !== undefined ? { takeProfitPct: extracted.takeProfitPct } : {}),
+      stopLossPct: extracted.stopLossPct !== undefined ? extracted.stopLossPct : replaceUnspecified ? null : base.risk.stopLossPct,
+      trailingStopPct:
+        extracted.trailingStopPct !== undefined ? extracted.trailingStopPct : replaceUnspecified ? null : base.risk.trailingStopPct,
+      takeProfitPct:
+        extracted.takeProfitPct !== undefined ? extracted.takeProfitPct : replaceUnspecified ? null : base.risk.takeProfitPct,
     };
   }
 

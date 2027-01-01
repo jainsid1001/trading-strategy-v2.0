@@ -527,52 +527,60 @@ export function runBacktest(
       const inst = dataset.instruments[sym];
       if (!inst || h.shares <= 0) continue;
 
-      for (const sp of inst.splits) {
-        if (sp.exDate === date && sp.ratio > 0) {
-          const oldShares = h.shares;
-          h.shares *= sp.ratio;
-          for (const lot of h.lots) {
-            lot.shares *= sp.ratio;
-            lot.entryPrice /= sp.ratio;
-            lot.entryFeePerShare /= sp.ratio;
-          }
-          h.highSinceEntry /= sp.ratio;
-          // Adjust pending orders on same symbol
-          for (const po of pendingOrders) {
-            if (po.order.symbol === sym) {
-              po.order.requestedShares *= sp.ratio;
-              po.order.referencePrice /= sp.ratio;
+      // Apply split adjustments only to raw unadjusted series so split-adjusted feeds are never double-adjusted.
+      const applySplits =
+        dataset.meta.adjustmentConvention !== 'split_adjusted' &&
+        dataset.meta.adjustmentConvention !== 'total_return_adjusted';
+      if (applySplits) {
+        for (const sp of inst.splits) {
+          if (sp.exDate === date && sp.ratio > 0) {
+            const oldShares = h.shares;
+            h.shares *= sp.ratio;
+            for (const lot of h.lots) {
+              lot.shares *= sp.ratio;
+              lot.entryPrice /= sp.ratio;
+              lot.entryFeePerShare /= sp.ratio;
             }
+            h.highSinceEntry /= sp.ratio;
+            // Adjust pending orders on same symbol
+            for (const po of pendingOrders) {
+              if (po.order.symbol === sym) {
+                po.order.requestedShares *= sp.ratio;
+                po.order.referencePrice /= sp.ratio;
+              }
+            }
+            pushLedger(
+              date,
+              'split_memo',
+              0,
+              `${sp.ratio}:1 split applied (${oldShares} → ${h.shares} shares; no cash change)`,
+              sym
+            );
           }
-          pushLedger(
-            date,
-            'split_memo',
-            0,
-            `${sp.ratio}:1 split applied (${oldShares} → ${h.shares} shares; no cash change)`,
-            sym
-          );
         }
       }
 
-      for (const div of inst.dividends) {
-        if (div.exDate === date && div.amount > 0) {
-          const entitlement = h.shares * div.amount;
-          pendingDividends.push({
-            symbol: sym,
-            exDate: div.exDate,
-            payDate: div.payDate,
-            shares: h.shares,
-            perShare: div.amount,
-            total: entitlement,
-          });
-          totalDividends += entitlement;
-          pushLedger(
-            date,
-            'dividend_entitlement',
-            entitlement,
-            `Dividend receivable: ${h.shares.toFixed(4)} sh × $${div.amount.toFixed(4)} (pay ${div.payDate})`,
-            sym
-          );
+      if (dataset.meta.adjustmentConvention !== 'total_return_adjusted') {
+        for (const div of inst.dividends) {
+          if (div.exDate === date && div.amount > 0) {
+            const entitlement = h.shares * div.amount;
+            pendingDividends.push({
+              symbol: sym,
+              exDate: div.exDate,
+              payDate: div.payDate,
+              shares: h.shares,
+              perShare: div.amount,
+              total: entitlement,
+            });
+            totalDividends += entitlement;
+            pushLedger(
+              date,
+              'dividend_entitlement',
+              entitlement,
+              `Dividend receivable: ${h.shares.toFixed(4)} sh × $${div.amount.toFixed(4)} (pay ${div.payDate})`,
+              sym
+            );
+          }
         }
       }
     }

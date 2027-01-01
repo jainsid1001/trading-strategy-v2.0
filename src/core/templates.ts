@@ -194,6 +194,115 @@ export function createOriginalPlaceholderStrategy(): StrategyDefinition {
   };
 }
 
+export function createRealMarketMomentumStrategy(): StrategyDefinition {
+  return {
+    id: 'strat_etf_momentum',
+    name: 'US Multi-Asset ETF Momentum',
+    description:
+      'Monthly dual-momentum rotation across real US, international, Treasury, and gold ETFs (2005–2016) with SPY benchmark and SHY defensive fallback.',
+    workspace: 'research',
+    status: 'active',
+    version: 1,
+    familyId: 'fam_etf_momentum',
+    tags: ['etf', 'momentum', 'dual-momentum', 'multi-asset'],
+    folder: 'Research',
+    favorite: true,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    englishText:
+      "At each month's last trading close, rank QQQ, IWM, EFA, EEM, TLT, IEF, and GLD by 126-session price return. Keep only ETFs with positive 126-session return and hold the top 2 equally weighted, breaking ties alphabetically. Otherwise hold SHY. Trade at the next session's open with 5 bp all-in per side.",
+    universe: ['QQQ', 'IWM', 'EFA', 'EEM', 'TLT', 'IEF', 'GLD'],
+    benchmarkSymbol: 'SPY',
+    defensiveSymbol: 'SHY',
+    schedule: {
+      frequency: 'monthly',
+      anchor: 'last_trading_day',
+      offsetDays: 0,
+      rebalanceMode: 'full',
+      bandPct: 5,
+      minHoldSessions: 0,
+    },
+    ranking: {
+      enabled: true,
+      indicator: { id: 'price_return', lookback: 126 },
+      direction: 'desc',
+      tieBreaker: 'alphabetical',
+    },
+    entryFilter: {
+      id: 'etf_entry_1',
+      combinator: 'AND',
+      conditions: [
+        {
+          id: 'etf_pos_126',
+          left: { id: 'price_return', lookback: 126 },
+          op: '>',
+          rightType: 'constant',
+          rightValue: 0,
+          enabled: true,
+        },
+      ],
+    },
+    exitFilter: { id: 'etf_exit_1', combinator: 'AND', conditions: [] },
+    regimeFilter: { id: 'etf_regime_1', combinator: 'AND', conditions: [] },
+    rulesTree: [
+      {
+        id: 'etf_rn_1',
+        kind: 'IF',
+        label: 'Positive 126-session return',
+        enabled: true,
+        when: {
+          id: 'etf_rn_1_w',
+          combinator: 'AND',
+          conditions: [
+            {
+              id: 'etf_rn_1_c1',
+              left: { id: 'price_return', lookback: 126 },
+              op: '>',
+              rightType: 'constant',
+              rightValue: 0,
+              enabled: true,
+            },
+          ],
+        },
+        action: 'include',
+      },
+      {
+        id: 'etf_rn_2',
+        kind: 'ELSE',
+        label: 'Otherwise hold SHY',
+        enabled: true,
+        action: 'defensive_allocation',
+        targetSymbol: 'SHY',
+      },
+    ],
+    portfolio: {
+      maxHoldings: 2,
+      minHoldings: 0,
+      weighting: 'equal',
+      customWeights: {},
+      maxWeightPct: 100,
+      minWeightPct: 0,
+      volLookback: 63,
+      otherwiseAction: 'defensive',
+      bufferRank: 0,
+      wholeShareSizingMode: 'floor_target_over_close',
+    },
+    risk: {
+      stopLossPct: null,
+      trailingStopPct: null,
+      takeProfitPct: null,
+      maxDrawdownCashPct: null,
+      cooldownSessions: 0,
+    },
+    cashFlows: [],
+    dateRange: {
+      start: '2005-01-03',
+      end: HISTORICAL_POOL_END,
+    },
+    execution: clonePolicy('standard_retail'),
+  };
+}
+
 export interface StrategyTemplateItem {
   id: string;
   name: string;
@@ -228,7 +337,7 @@ function makeTemplateStrategy(
     dateRange:
       workspace === 'practice'
         ? { start: PRACTICE_START_DATE, end: PRACTICE_END_DATE }
-        : { start: HISTORICAL_POOL_START, end: HISTORICAL_POOL_END },
+        : { start: '2005-01-03', end: HISTORICAL_POOL_END },
     createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     ...overrides,
@@ -294,7 +403,7 @@ export const STRATEGY_TEMPLATES: StrategyTemplateItem[] = [
     build: (ws) =>
       makeTemplateStrategy('tpl_60_40', 'Fixed 60/40', '60% growth / 40% defensive, quarterly rebalance.', ws, {
         englishText: 'Allocate 60% to the primary equity asset and 40% to the defensive bond asset, rebalanced quarterly.',
-        universe: ws === 'practice' ? ['SIM_A', 'SIM_D'] : ['SPY', 'AGG'],
+        universe: ws === 'practice' ? ['SIM_A', 'SIM_D'] : ['SPY', 'IEF'],
         ranking: { enabled: false, indicator: { id: 'price_return', lookback: 126 }, direction: 'desc', tieBreaker: 'alphabetical' },
         entryFilter: { id: 's60_e', combinator: 'AND', conditions: [] },
         schedule: { frequency: 'quarterly', anchor: 'last_trading_day', offsetDays: 0, rebalanceMode: 'full', bandPct: 0, minHoldSessions: 0 },
@@ -302,7 +411,7 @@ export const STRATEGY_TEMPLATES: StrategyTemplateItem[] = [
           ...createPracticeExampleStrategy().portfolio,
           maxHoldings: 2,
           weighting: 'custom',
-          customWeights: ws === 'practice' ? { SIM_A: 60, SIM_D: 40 } : { SPY: 60, AGG: 40 },
+          customWeights: ws === 'practice' ? { SIM_A: 60, SIM_D: 40 } : { SPY: 60, IEF: 40 },
         },
       }),
   },

@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { PRACTICE_BANNER } from './core/constants';
+import { REAL_MARKET_ATTRIBUTION } from './core/realMarketData';
 import { CommandBar } from './components/CommandBar';
 import { CommandPalette } from './components/CommandPalette';
 import { Inspector } from './components/Inspector';
@@ -15,7 +16,7 @@ import { SystemView } from './views/SystemView';
 import { TrustView } from './views/TrustView';
 
 function WorkstationShell() {
-  const { ready, workspace, route, activeRun, activeJob, runError, clearRunError, toast } = useApp();
+  const { ready, workspace, route, setRoute, activeRun, activeJob, runError, clearRunError, toast } = useApp();
 
   if (!ready) {
     return (
@@ -25,7 +26,8 @@ function WorkstationShell() {
     );
   }
 
-  const showPracticeBanner = workspace === 'practice' || activeRun?.provenance.synthetic;
+  const showPracticeBanner = workspace === 'practice' || Boolean(activeRun?.provenance.synthetic);
+  const showRealDataStrip = !showPracticeBanner && workspace === 'research';
 
   const renderView = () => {
     switch (route) {
@@ -79,6 +81,21 @@ function WorkstationShell() {
             <span className="hidden sm:inline text-[11px] text-[var(--ql-text-muted)]">
               Excluded from real research trial budgets
             </span>
+          </div>
+        )}
+
+        {showRealDataStrip && (
+          <div className="px-4 lg:px-6 py-1.5 bg-[var(--ql-sidebar)] border-b border-[var(--ql-border)] text-[11px] flex items-center justify-between gap-2 shrink-0">
+            <span className="text-[var(--ql-text-secondary)]">
+              {REAL_MARKET_ATTRIBUTION.shortBanner}
+            </span>
+            <button
+              type="button"
+              onClick={() => setRoute('data')}
+              className="hidden sm:inline text-[11px] text-[var(--ql-accent)] hover:underline"
+            >
+              Data sources & attribution
+            </button>
           </div>
         )}
 

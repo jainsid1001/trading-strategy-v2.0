@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Loader2, Play, Plus, Redo2, RotateCcw, Save, Trash2, Undo2 } from 'lucide-react';
 import { EXECUTION_PROFILES, WORKSPACE_LABELS } from '../core/constants';
 import { INDICATOR_LIST } from '../core/indicators';
@@ -23,25 +23,26 @@ import { useApp } from '../store/AppContext';
 const ENGLISH_EXAMPLES = [
   {
     label: 'Dual Momentum',
-    text: "At each month's last trading close, evaluate SIM_A, SIM_B, SIM_C, and SIM_D. Keep only assets with positive 126-session price return and price above their 200-day moving average. Rank by 12-1 momentum and hold the top 2 equally weighted; otherwise hold cash. Trade at the next session's open with 5 bp per side.",
+    text: "At each month's last trading close, evaluate QQQ, IWM, EFA, EEM, TLT, IEF, and GLD. Keep only ETFs with positive 126-session price return and price above their 200-day moving average. Rank by 12-1 momentum and hold the top 2 equally weighted; otherwise hold SHY. Trade at the next session's open with 5 bp per side.",
   },
   {
     label: 'Low-Vol Trend',
-    text: "Every month-end, only invest when the benchmark is above its 200-day SMA. Among SIM_A, SIM_B, SIM_C, and SIM_D, select the 2 least volatile assets over 63 sessions and weight by inverse volatility. Add a 12% trailing stop and fill at the next open.",
+    text: "Every month-end, only invest when SPY is above its 200-day SMA. Among QQQ, IWM, EFA, TLT, IEF, and GLD, select the 2 least volatile assets over 63 sessions and weight by inverse volatility. Add a 12% trailing stop and fill at the next open.",
   },
   {
     label: 'RSI Pullback',
-    text: "Each Friday, rank SIM_A, SIM_B, SIM_C, and SIM_D by 14-day RSI (lowest first). Buy up to 2 assets whose 14-day RSI is below 40 and price is above their 150-day SMA. Use equal weights, 10% stop loss, and 8 bp cost per side at next open.",
+    text: "Each Friday, rank QQQ, IWM, EFA, and EEM by 14-day RSI (lowest first). Buy up to 2 assets whose 14-day RSI is below 40 and price is above their 150-day SMA. Use equal weights, 10% stop loss, and 8 bp cost per side at next open.",
   },
   {
     label: 'Defensive Rotation',
-    text: "Quarterly on the last trading day, rank SIM_A, SIM_B, and SIM_C by volatility-adjusted momentum over 6 months. Select the top 1 with positive return; otherwise move to SIM_D. Start with $50,000, use whole shares, and fill at next open.",
+    text: "Quarterly on the last trading day, rank QQQ, IWM, EFA, and GLD by volatility-adjusted momentum over 6 months. Select the top 1 with positive return; otherwise move to TLT. Start with $50,000, use whole shares, and fill at next open.",
   },
 ];
 
 export function StrategyBuilderView() {
   const {
     workspace,
+    activeDataset,
     draftStrategy,
     englishDraft,
     setEnglishDraft,
@@ -60,12 +61,25 @@ export function StrategyBuilderView() {
 
   const [mode, setMode] = useState<'english' | 'visual' | 'rules'>('english');
   const [parsedPreview, setParsedPreview] = useState<ParsedEnglishResult | null>(null);
+  const [autoPreview, setAutoPreview] = useState(true);
+  const [replaceUnspecified, setReplaceUnspecified] = useState(true);
   const [geminiLoading, setGeminiLoading] = useState(false);
   const [geminiError, setGeminiError] = useState<string | null>(null);
   const [newTicker, setNewTicker] = useState('');
 
+  const skipAutoParseRef = useRef(false);
+  const draftStrategyRef = useRef(draftStrategy);
+  useEffect(() => {
+    draftStrategyRef.current = draftStrategy;
+  }, [draftStrategy]);
+
   const isReadOnly = WORKSPACE_LABELS[workspace].readOnly;
   const geminiReady = Boolean(serverHealth?.integrations.geminiConfigured);
+
+  const availableSymbols = useMemo(
+    () => Object.keys(activeDataset?.instruments ?? {}).map((s) => s.toUpperCase()),
+    [activeDataset]
+  );
 
   const plainSheet = useMemo(
     () => (draftStrategy ? generatePlainEnglishSheet(draftStrategy) : []),
@@ -83,13 +97,42 @@ export function StrategyBuilderView() {
     return diffStrategies(draftStrategy, merged);
   }, [parsedPreview, draftStrategy]);
 
+  const missingSymbols = useMemo(() => {
+    if (!parsedPreview || !draftStrategy || availableSymbols.length === 0) return [];
+    const symSet = new Set(availableSymbols);
+    const proposed = parsedPreview.strategyPatch.universe ?? draftStrategy.universe;
+    return proposed.filter((sym) => !symSet.has(sym.toUpperCase()));
+  }, [parsedPreview, draftStrategy, availableSymbols]);
+
+  const draftId = draftStrategy?.id;
+
+  useEffect(() => {
+    if (mode !== 'english' || !autoPreview || isReadOnly || !draftId) return;
+    if (skipAutoParseRef.current) {
+      skipAutoParseRef.current = false;
+      return;
+    }
+    const trimmed = englishDraft.trim();
+    if (!trimmed) {
+      setParsedPreview(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      const currentBase = draftStrategyRef.current;
+      if (!currentBase) return;
+      const res = parseEnglishStrategy(trimmed, currentBase, { replaceUnspecified });
+      setParsedPreview(res);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [englishDraft, autoPreview, replaceUnspecified, mode, isReadOnly, draftId]);
+
   if (!draftStrategy) {
     return <div className="ql-surface rounded-[8px] p-6 text-sm text-[var(--ql-text-muted)]">No strategy selected.</div>;
   }
 
   const handleLocalParse = () => {
     if (!englishDraft.trim()) return;
-    const res = parseEnglishStrategy(englishDraft, draftStrategy);
+    const res = parseEnglishStrategy(englishDraft, draftStrategy, { replaceUnspecified });
     setParsedPreview(res);
     setGeminiError(null);
   };
@@ -122,6 +165,7 @@ export function StrategyBuilderView() {
         body: JSON.stringify({
           englishText: englishDraft,
           universe: draftStrategy.universe,
+          availableSymbols,
           benchmarkSymbol: draftStrategy.benchmarkSymbol,
           optInConfirmed: true,
         }),
@@ -135,7 +179,8 @@ export function StrategyBuilderView() {
         data.extracted,
         typeof data.model === 'string' ? data.model : 'gemini-helium',
         draftStrategy,
-        englishDraft
+        englishDraft,
+        { replaceUnspecified }
       );
       setParsedPreview(mapped);
     } catch (err) {
@@ -396,14 +441,17 @@ export function StrategyBuilderView() {
                   </span>
                 </div>
                 <p className="text-[12px] text-[var(--ql-text-muted)] mb-2.5">
-                  Write rules in plain English — schedule, universe, ranking, entry/exit filters, benchmark regime gates, stops, weighting, costs, or capital. Nothing changes in your draft until you review and apply.
+                  Write rules in plain English — schedule, universe, ranking, entry/exit filters, benchmark regime gates, stops, weighting, costs, or capital. Preview updates live as you type; nothing changes in your draft until you apply.
                 </p>
                 <textarea
                   id="ql-english-input"
                   rows={6}
                   disabled={isReadOnly}
                   value={englishDraft}
-                  onChange={(e) => setEnglishDraft(e.target.value)}
+                  onChange={(e) => {
+                    setEnglishDraft(e.target.value);
+                    setGeminiError(null);
+                  }}
                   onKeyDown={(e) => {
                     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !isReadOnly && englishDraft.trim()) {
                       e.preventDefault();
@@ -411,7 +459,7 @@ export function StrategyBuilderView() {
                       else handleLocalParse();
                     }
                   }}
-                  placeholder="Example: At each month's last trading close, rank SIM_A, SIM_B, SIM_C, and SIM_D by 12-1 momentum. Keep assets above their 200-day moving average with positive return, hold the top 2 equally weighted, add a 12% trailing stop, and fill at the next open."
+                  placeholder="Example: At each month's last trading close, rank QQQ, IWM, EFA, EEM, TLT, and GLD by 12-1 momentum. Keep ETFs above their 200-day moving average with positive return, hold the top 2 equally weighted, add a 12% trailing stop, and fill at the next open."
                   className="ql-input w-full text-[13px] leading-relaxed"
                 />
                 {!isReadOnly && (
@@ -422,9 +470,10 @@ export function StrategyBuilderView() {
                         key={ex.label}
                         type="button"
                         onClick={() => {
-                          setEnglishDraft(ex.text);
-                          setParsedPreview(null);
                           setGeminiError(null);
+                          skipAutoParseRef.current = true;
+                          setEnglishDraft(ex.text);
+                          setParsedPreview(parseEnglishStrategy(ex.text, draftStrategy, { replaceUnspecified }));
                         }}
                         className="px-2 py-0.5 rounded-[5px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[11px] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-text-muted)] transition-colors"
                       >
@@ -435,7 +484,7 @@ export function StrategyBuilderView() {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-1 border-t border-[var(--ql-border-subtle)]">
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--ql-border-subtle)]">
                 <div className="flex flex-wrap items-center gap-2">
                   {geminiReady ? (
                     <>
@@ -469,11 +518,37 @@ export function StrategyBuilderView() {
                   )}
                 </div>
 
-                <span className="text-[11.5px] text-[var(--ql-text-muted)]">
-                  {geminiReady
-                    ? 'Gemini sends only the text above · Parse Locally stays strictly on-device.'
-                    : 'Local deterministic parser · On-device only.'}
-                </span>
+                {!isReadOnly && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[12px] text-[var(--ql-text-secondary)]">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        className="accent-[var(--ql-accent)]"
+                        checked={autoPreview}
+                        onChange={(e) => setAutoPreview(e.target.checked)}
+                      />
+                      Auto-update preview
+                    </label>
+                    <label
+                      className="inline-flex items-center gap-1.5 cursor-pointer select-none"
+                      title="Clears previous entry/exit filters, regime gates, and stops that are not mentioned in the new description."
+                    >
+                      <input
+                        type="checkbox"
+                        className="accent-[var(--ql-accent)]"
+                        checked={replaceUnspecified}
+                        onChange={(e) => setReplaceUnspecified(e.target.checked)}
+                      />
+                      Replace existing filters &amp; stops
+                    </label>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-[11.5px] text-[var(--ql-text-muted)]">
+                {geminiReady
+                  ? 'Live auto-preview runs strictly on-device while you type. Interpret with Gemini sends only the text and available tickers above.'
+                  : 'Local deterministic parser · On-device only.'}
               </div>
 
               {geminiError && (
@@ -533,25 +608,47 @@ export function StrategyBuilderView() {
                     </div>
                   )}
 
-                  {previewDiffs.length > 0 && (
+                  {missingSymbols.length > 0 && (
+                    <div className="p-2.5 rounded-[6px] border border-[var(--ql-caution)] bg-[var(--ql-canvas)] text-[var(--ql-caution)] space-y-0.5">
+                      <div className="font-semibold">Symbols not in active dataset ({activeDataset?.meta.name ?? 'current'}):</div>
+                      <div>
+                        {missingSymbols.join(', ')} — available tickers:{' '}
+                        <span className="font-mono-id text-[var(--ql-text)]">
+                          {availableSymbols.slice(0, 12).join(', ')}
+                          {availableSymbols.length > 12 ? ` (+${availableSymbols.length - 12} more)` : ''}
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
+                  {previewDiffs.length > 0 ? (
                     <div className="space-y-1.5">
                       <div className="font-medium text-[var(--ql-text)]">
                         Changes vs current draft ({previewDiffs.length})
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                        {previewDiffs.map((d) => (
-                          <div
-                            key={d.field}
-                            className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-[5px] bg-[var(--ql-surface)] border border-[var(--ql-border)]"
-                          >
-                            <span className="text-[var(--ql-text-secondary)] truncate">{d.field}</span>
-                            <span className="font-mono-id text-[11px] shrink-0">
-                              <span className="line-through text-[var(--ql-text-muted)] mr-1">{d.before}</span>
-                              <span className="text-[var(--ql-accent)] font-medium">{d.after}</span>
-                            </span>
-                          </div>
-                        ))}
+                        {previewDiffs.map((d) => {
+                          const isLong = d.before.length + d.after.length > 22;
+                          return (
+                            <div
+                              key={d.field}
+                              className={`flex gap-1.5 px-2.5 py-1.5 rounded-[5px] bg-[var(--ql-surface)] border border-[var(--ql-border)] min-w-0 ${
+                                isLong ? 'flex-col sm:col-span-2' : 'items-center justify-between'
+                              }`}
+                            >
+                              <span className="text-[var(--ql-text-secondary)] shrink-0">{d.field}</span>
+                              <span className="font-mono-id text-[11px] break-words min-w-0">
+                                <span className="line-through text-[var(--ql-text-muted)] mr-1.5">{d.before}</span>
+                                <span className="text-[var(--ql-accent)] font-medium">{d.after}</span>
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
+                    </div>
+                  ) : (
+                    <div className="text-[11.5px] text-[var(--ql-text-muted)]">
+                      Matches your current draft — no field changes detected.
                     </div>
                   )}
 
@@ -686,7 +783,7 @@ export function StrategyBuilderView() {
                         type="text"
                         value={newTicker}
                         onChange={(e) => setNewTicker(e.target.value.toUpperCase())}
-                        placeholder="Add symbol (e.g. SIM_A or SPY)"
+                        placeholder="Add symbol (e.g. QQQ, TLT, GLD)"
                         className="ql-input font-mono-id w-56"
                       />
                       <button
@@ -903,10 +1000,24 @@ export function StrategyBuilderView() {
         </div>
 
         {/* Live Plain-English Rule Sheet */}
-        <div className="ql-surface rounded-[8px] p-4 space-y-3">
-          <div className="text-[14px] font-semibold text-[var(--ql-text)]">Live Plain-English Rule Sheet</div>
+        <div className={`ql-surface rounded-[8px] p-4 space-y-3 ${parsedPreview && previewDiffs.length > 0 ? 'border-[var(--ql-accent)]' : ''}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-[14px] font-semibold text-[var(--ql-text)]">
+              {parsedPreview && previewDiffs.length > 0 ? 'Live Preview (unapplied)' : 'Live Plain-English Rule Sheet'}
+            </div>
+            {parsedPreview && (
+              <span className="text-[11px] font-mono-id text-[var(--ql-accent)]">
+                {parsedPreview.source === 'gemini' ? 'Gemini' : 'Local'}
+              </span>
+            )}
+          </div>
+          {parsedPreview && previewDiffs.length > 0 && (
+            <div className="text-[11.5px] text-[var(--ql-text-muted)]">
+              Showing your proposed changes above before applying to the draft.
+            </div>
+          )}
           <ul className="space-y-2 text-[12.5px] text-[var(--ql-text-secondary)]">
-            {plainSheet.map((line, i) => (
+            {(parsedPreview ? parsedPreview.plainEnglishSheet : plainSheet).map((line, i) => (
               <li key={i} className="pb-2 border-b border-[var(--ql-border-subtle)] last:border-b-0">
                 {line}
               </li>

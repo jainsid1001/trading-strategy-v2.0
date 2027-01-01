@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
 import { computeRollingFromMonthlyReturns } from './analytics';
 import { runAllEngineChecks, runFourSessionGapFixture, evaluateTrustEvidence } from './checks';
 import {
   DEFAULT_RESEARCH_BUDGETS,
   HISTORICAL_POOL_END,
+  HISTORICAL_POOL_START,
   PRACTICE_ENGLISH_TEXT,
   PRACTICE_SEED,
   PROTECTED_POOL_START,
@@ -14,10 +17,15 @@ import { computeStrategyCacheKey, runBacktest } from './engine';
 import { evaluateIndicatorAt, INDICATOR_LIST } from './indicators';
 import { buildParsedResultFromGemini, diffStrategies, parseEnglishStrategy } from './parser';
 import { buildOfflineHtmlReport } from './export';
+import { buildRealMarketDataset, type CompactMarketDatasetFile } from './realMarketData';
 import { runMonteCarlo, runPairedBlockBootstrap } from './research';
 import { canonicalJson, syncHash } from './rng';
 import { generatePracticeDataset, generateScalableSyntheticUniverse } from './synthetic';
-import { createPracticeExampleStrategy, STRATEGY_TEMPLATES } from './templates';
+import {
+  createPracticeExampleStrategy,
+  createRealMarketMomentumStrategy,
+  STRATEGY_TEMPLATES,
+} from './templates';
 
 test('Section 22 A–F and Section 23 all automated engine checks pass', () => {
   const results = runAllEngineChecks();
@@ -184,6 +192,80 @@ test('buildParsedResultFromGemini maps structured rules and enforces conflict gu
   assert.equal(blocked.conflicts.length, 1);
 });
 
+test('replaceUnspecified clears stale filters/stops and casual phrasing parses accurately', () => {
+  const base = createPracticeExampleStrategy();
+  base.risk = { ...base.risk, stopLossPct: 15, trailingStopPct: 12, takeProfitPct: 30 };
+  base.regimeFilter = {
+    id: 'grp_regime',
+    combinator: 'AND',
+    conditions: [
+      {
+        id: 'old_regime',
+        left: { id: 'close', lookback: 1 },
+        op: '>',
+        rightType: 'indicator',
+        rightIndicator: { id: 'sma', lookback: 200 },
+        enabled: true,
+      },
+    ],
+  };
+
+  // Casual momentum + drop stop with replaceUnspecified: true
+  const casual = parseEnglishStrategy(
+    'buy the stock that went up the most in the last 3 months and sell it if it drops 5%',
+    base,
+    { replaceUnspecified: true }
+  );
+  assert.equal(casual.strategyPatch.ranking?.indicator.id, 'price_return');
+  assert.equal(casual.strategyPatch.ranking?.indicator.lookback, 63);
+  assert.equal(casual.strategyPatch.ranking?.direction, 'desc');
+  assert.equal(casual.strategyPatch.portfolio?.maxHoldings, 1);
+  assert.equal(casual.strategyPatch.risk?.stopLossPct, 5);
+  assert.equal(casual.strategyPatch.risk?.trailingStopPct, null);
+  assert.equal(casual.strategyPatch.risk?.takeProfitPct, null);
+  assert.equal(casual.strategyPatch.entryFilter?.conditions.length, 0);
+  assert.equal(casual.strategyPatch.regimeFilter?.conditions.length, 0);
+
+  // Casual low-volatility phrasing
+  const lowVol = parseEnglishStrategy(
+    'Every month-end, select the 2 least volatile assets over 63 sessions and add a 12% trailing stop.',
+    base,
+    { replaceUnspecified: true }
+  );
+  assert.equal(lowVol.strategyPatch.ranking?.indicator.id, 'volatility');
+  assert.equal(lowVol.strategyPatch.ranking?.indicator.lookback, 63);
+  assert.equal(lowVol.strategyPatch.ranking?.direction, 'asc');
+  assert.equal(lowVol.strategyPatch.portfolio?.maxHoldings, 2);
+  assert.equal(lowVol.strategyPatch.risk?.trailingStopPct, 12);
+  assert.equal(lowVol.strategyPatch.risk?.stopLossPct, null);
+  assert.equal(lowVol.strategyPatch.entryFilter?.conditions.length, 0);
+
+  // Gemini mapper with replaceUnspecified: true clears omitted filters & stops
+  const gem = buildParsedResultFromGemini(
+    {
+      summary: 'Simple monthly top-1 momentum.',
+      frequency: 'monthly',
+      rankingIndicator: 'price_return',
+      lookback: 63,
+      direction: 'desc',
+      maxHoldings: 1,
+      recognizedClauses: [],
+      ambiguities: [],
+      conflicts: [],
+      unsupported: [],
+    },
+    'gemini-helium',
+    base,
+    'simple momentum',
+    { replaceUnspecified: true }
+  );
+  assert.equal(gem.strategyPatch.entryFilter?.conditions.length, 0);
+  assert.equal(gem.strategyPatch.regimeFilter?.conditions.length, 0);
+  assert.equal(gem.strategyPatch.risk?.stopLossPct, null);
+  assert.equal(gem.strategyPatch.risk?.trailingStopPct, null);
+  assert.equal(gem.strategyPatch.risk?.takeProfitPct, null);
+});
+
 test('Section 08 indicator registry has >= 22 indicators and computes SMA/RSI/Return accurately', () => {
   assert.ok(INDICATOR_LIST.length >= 22);
   const bars = [10, 12, 14, 16, 18].map((c, i) => ({
@@ -302,3 +384,57 @@ test('Section 23 cache key and rolling window counts', () => {
   assert.equal(computeRollingFromMonthlyReturns(mk(263), 60).totalWindows, 204);
   assert.equal(syncHash(canonicalJson({ b: 1, a: 2 })), syncHash(canonicalJson({ a: 2, b: 1 })));
 });
+
+test('Bundled real ETF dataset respects holdout boundary, OHLC invariants, and split-adjusted accounting', () => {
+  const filePath = path.resolve(process.cwd(), 'public', 'data', 'market_data_1995_2016.json');
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CompactMarketDatasetFile;
+  const ds = buildRealMarketDataset(raw);
+
+  assert.equal(ds.meta.synthetic, false);
+  assert.equal(ds.meta.adjustmentConvention, 'split_adjusted');
+  assert.equal(ds.meta.workspace, 'research');
+  assert.equal(ds.meta.provider, 'Yahoo Finance');
+
+  const expectedSymbols = ['SPY', 'QQQ', 'IWM', 'EFA', 'EEM', 'TLT', 'IEF', 'SHY', 'GLD'];
+  for (const sym of expectedSymbols) {
+    const inst = ds.instruments[sym];
+    assert.ok(inst, `Missing ETF symbol ${sym}`);
+    assert.ok(inst.bars.length > 2500, `Expected substantial history for ${sym}, got ${inst.bars.length}`);
+    for (const bar of inst.bars) {
+      assert.ok(bar.date >= HISTORICAL_POOL_START && bar.date <= HISTORICAL_POOL_END, `Out-of-bounds bar ${sym} ${bar.date}`);
+      assert.ok(bar.open > 0 && bar.high > 0 && bar.low > 0 && bar.close > 0, `Non-positive OHLC ${sym} ${bar.date}`);
+      assert.ok(bar.high >= Math.max(bar.open, bar.close, bar.low), `OHLC high invariant failed for ${sym} ${bar.date}`);
+      assert.ok(bar.low <= Math.min(bar.open, bar.close, bar.high), `OHLC low invariant failed for ${sym} ${bar.date}`);
+    }
+  }
+
+  const strat = createRealMarketMomentumStrategy();
+  const run = runBacktest(strat, ds, { runType: 'variant', runName: 'Real ETF Momentum Test' });
+  assert.equal(run.accounting.passed, true, `Accounting failed: ${run.accounting.notes.join('; ')}`);
+  assert.equal(run.provenance.synthetic, false);
+  assert.ok(run.trades.length > 10, `Expected real closed trades, got ${run.trades.length}`);
+  assert.ok(run.metrics.totalDividends > 0, 'Expected real ETF dividends credited');
+  assert.ok(run.metrics.endingWealth > 0 && run.metrics.cagr !== null && Number.isFinite(run.metrics.cagr));
+
+  // Verify split-adjusted series does NOT double-apply EEM's 3-for-1 split on 2008-07-24
+  const eemHold = {
+    ...strat,
+    universe: ['EEM'],
+    entryFilter: { id: 'e', combinator: 'AND' as const, conditions: [] },
+    ranking: { enabled: false, indicator: { id: 'price_return' as const, lookback: 126 }, direction: 'desc' as const, tieBreaker: 'alphabetical' as const },
+    portfolio: { ...strat.portfolio, maxHoldings: 1 },
+    dateRange: { start: '2008-07-01', end: '2008-08-01' },
+  };
+  const eemRun = runBacktest(eemHold, ds, { runType: 'diagnostic' });
+  assert.equal(eemRun.accounting.passed, true);
+  assert.equal(
+    eemRun.ledger.some((l) => l.type === 'split_memo'),
+    false,
+    'Split event must not be re-applied to split-adjusted Yahoo Finance bars'
+  );
+  assert.ok(
+    eemRun.metrics.endingWealth < 150000,
+    `Unexpected equity spike across EEM split: ${eemRun.metrics.endingWealth}`
+  );
+});
+

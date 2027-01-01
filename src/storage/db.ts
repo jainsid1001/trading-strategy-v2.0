@@ -275,8 +275,8 @@ export async function saveBudgets(budgets: ResearchBudgets): Promise<void> {
 }
 
 export async function loadLastWorkspace(): Promise<WorkspaceId> {
-  const ws = await getKv<WorkspaceId>('lastWorkspace', 'practice');
-  return ws === 'locked' ? 'practice' : ws;
+  const ws = await getKv<WorkspaceId>('lastWorkspace', 'research');
+  return ws === 'locked' ? 'research' : ws;
 }
 
 export async function saveLastWorkspace(ws: WorkspaceId): Promise<void> {

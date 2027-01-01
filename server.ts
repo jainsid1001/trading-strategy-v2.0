@@ -319,7 +319,8 @@ async function startServer() {
       'You are the strategy parser for QUANTLAB, a strict long-only, unleveraged, daily-bar quantitative backtesting engine.',
       'Convert the user’s plain-English investment rules into the requested JSON schema. Only populate fields that are explicitly mentioned or unambiguously implied by the description; omit fields that were not mentioned so existing draft settings are preserved.',
       'Rules & units:',
-      '- price_return, total_return, skip_return, drawdown, volatility, downside_vol are decimal fractions (e.g. "positive return" => price_return > 0; "10% return" => rightValue: 0.10; "5% drawdown" => drawdown < -0.05).',
+      '- price_return, total_return, skip_return, drawdown, volatility, downside_vol condition rightValue fields are decimal fractions (e.g. "positive return" => price_return > 0; "10% return" => rightValue: 0.10; "5% drawdown" => drawdown < -0.05).',
+      '- All *Pct fields (stopLossPct, trailingStopPct, takeProfitPct, bandPct, maxWeightPct, cashReservePct, idleCashAnnualYieldPct) are percentage NUMBERS, NOT decimals (e.g. "12% trailing stop" => trailingStopPct: 12, "5% stop loss" => stopLossPct: 5, "4% cash yield" => idleCashAnnualYieldPct: 4).',
       '- rsi, stochastic_k, roc, cci, bollinger_pctb are in points (e.g. "RSI below 30" => rsi lookback 14 < 30).',
       '- Convert time expressions to trading sessions: 1 month ≈ 21 sessions, 3 months ≈ 63, 6 months ≈ 126, 9 months ≈ 189, 12 months / 1 year ≈ 252, 1 week ≈ 5.',
       '- "12-1 momentum" or "12-month return skipping last month" => skip_return with lookback: 252, skip: 21.',
@@ -364,6 +365,17 @@ async function startServer() {
       } catch {
         res.status(502).json({ error: 'Gemini returned malformed JSON. Try again or use Parse Locally.' });
         return;
+      }
+
+      // Normalize accidental decimal-fraction stop percentages (e.g. 0.12 -> 12)
+      if (decoded && typeof decoded === 'object' && !Array.isArray(decoded)) {
+        const obj = decoded as Record<string, unknown>;
+        for (const key of ['stopLossPct', 'trailingStopPct', 'takeProfitPct']) {
+          const val = obj[key];
+          if (typeof val === 'number' && val > 0 && val < 1) {
+            obj[key] = Math.round(val * 10000) / 100;
+          }
+        }
       }
 
       const validated = geminiExtractedStrategySchema.safeParse(decoded);

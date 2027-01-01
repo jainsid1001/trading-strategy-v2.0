@@ -106,10 +106,10 @@ export function CommandBar() {
             {draftStrategy?.dateRange.start ?? '—'} → {draftStrategy?.dateRange.end ?? '—'}
           </span>
           {workspace === 'research' && (
-            <>
+            <span className="hidden 2xl:inline-flex items-center gap-2">
               <span aria-hidden="true">·</span>
               <span className="text-[var(--ql-caution)] whitespace-nowrap">Cutoff {HISTORICAL_POOL_END}</span>
-            </>
+            </span>
           )}
           {hasPendingChanges && !isReadOnly && (
             <>
