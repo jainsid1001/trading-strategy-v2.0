@@ -4,6 +4,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { computeRollingFromMonthlyReturns } from './analytics';
 import { runAllEngineChecks, runFourSessionGapFixture, evaluateTrustEvidence } from './checks';
+import { buildComparisonMatrix, buildRunProfile, escapeTooltipHtml, getRunQuickTag } from './compare';
 import {
   DEFAULT_RESEARCH_BUDGETS,
   HISTORICAL_POOL_END,
@@ -496,4 +497,60 @@ test('Point-in-time membership (DJIA, S&P 500, Nasdaq-100) prevents look-ahead l
   assert.equal(earlyAapl.length, 0, `Look-ahead violation: AAPL traded before joining DJIA: ${earlyAapl[0]?.date}`);
 });
 
+test('Comparison profile, quick tag, and 8-category diff matrix accurately highlight differences', () => {
+  const filePath = path.resolve(process.cwd(), 'public', 'data', 'market_data_1995_2016.json');
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CompactMarketDatasetFile;
+  const ds = buildRealMarketDataset(raw);
 
+  const stratA = createRealMarketMomentumStrategy();
+  const stratB = {
+    ...stratA,
+    name: 'Top-3 Quarterly Def Cash',
+    defensiveSymbol: 'CASH',
+    schedule: { ...stratA.schedule, frequency: 'quarterly' as const },
+    portfolio: { ...stratA.portfolio, maxHoldings: 3, otherwiseAction: 'cash' as const },
+    risk: { ...stratA.risk, trailingStopPct: 10 },
+    execution: { ...stratA.execution, allInBpsPerSide: 15 },
+  };
+
+  const runA = runBacktest(stratA, ds, { runType: 'variant', runName: 'Run A' });
+  const runB = runBacktest(stratB, ds, { runType: 'variant', runName: 'Run B' });
+
+  const profileA = buildRunProfile(runA);
+  assert.equal(profileA.length, 8);
+  assert.deepEqual(
+    profileA.map((c) => c.category),
+    [
+      'Universe & Assets',
+      'Schedule & Timing',
+      'Ranking & Signals',
+      'Exit & Regime Gates',
+      'Portfolio & Sizing',
+      'Risk Controls',
+      'Execution & Costs',
+      'Data & Provenance',
+    ]
+  );
+  for (const cat of profileA) {
+    assert.ok(cat.fields.length > 0, `Expected non-empty fields in category ${cat.category}`);
+  }
+
+  const tagA = getRunQuickTag(runA);
+  const tagB = getRunQuickTag(runB);
+  assert.ok(tagA.includes('Top 2') && tagA.includes('Monthly') && tagA.includes('5bp'));
+  assert.ok(tagB.includes('Top 3') && tagB.includes('Quarterly') && tagB.includes('10% TSL') && tagB.includes('15bp'));
+
+  const matrix = buildComparisonMatrix([runA, runB]);
+  assert.equal(matrix.length, 8);
+  const flatRows = matrix.flatMap((c) => c.rows.map((r) => ({ cat: c.id, ...r })));
+  const maxHoldRow = flatRows.find((r) => r.label === 'Max Holdings');
+  const benchRow = flatRows.find((r) => r.label === 'Benchmark');
+  const stopRow = flatRows.find((r) => r.label === 'Active Stops');
+  const feeRow = flatRows.find((r) => r.label === 'Transaction Costs');
+  assert.equal(maxHoldRow?.differs, true);
+  assert.equal(stopRow?.differs, true);
+  assert.equal(feeRow?.differs, true);
+  assert.equal(benchRow?.differs, false);
+
+  assert.equal(escapeTooltipHtml('<script>"x"&y</script>'), '&lt;script&gt;&quot;x&quot;&amp;y&lt;/script&gt;');
+});

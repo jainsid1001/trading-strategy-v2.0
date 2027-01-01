@@ -1,20 +1,85 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
+import { Info } from 'lucide-react';
+import {
+  buildComparisonMatrix,
+  escapeTooltipHtml,
+  getRunQuickTag,
+} from '../core/compare';
 import { fmtCurrency, fmtPct, fmtPp, fmtRatio } from '../core/format';
-import { diffStrategies } from '../core/parser';
+import type { BacktestRun } from '../core/types';
 import { EChartBox, buildCrosshairConfig, readChartTheme, readCssVar } from '../components/EChartBox';
+import { StrategyHoverCard } from '../components/StrategyHoverCard';
 import { useApp } from '../store/AppContext';
 
 const SERIES_VARS = ['--ql-series-1', '--ql-series-2', '--ql-series-3', '--ql-series-4'];
 const SERIES_FALLBACKS = ['#C79246', '#5B8CA8', '#4BA37E', '#9E82B3'];
 
+interface MetricRowDef {
+  label: string;
+  render: (r: BacktestRun) => string;
+  score?: (r: BacktestRun) => number | null;
+  higherIsBetter?: boolean;
+}
+
+interface MetricGroupDef {
+  title: string;
+  rows: MetricRowDef[];
+}
+
+const METRIC_GROUPS: MetricGroupDef[] = [
+  {
+    title: 'Returns & Growth',
+    rows: [
+      { label: 'Ending Wealth', render: (r) => fmtCurrency(r.metrics.endingWealth), score: (r) => r.metrics.endingWealth, higherIsBetter: true },
+      { label: 'CAGR (TWR)', render: (r) => fmtPct(r.metrics.cagr), score: (r) => r.metrics.cagr, higherIsBetter: true },
+      { label: 'Net CAGR Diff vs Bench', render: (r) => fmtPp(r.metrics.cagrDiffPp), score: (r) => r.metrics.cagrDiffPp, higherIsBetter: true },
+      { label: 'Total Dividends', render: (r) => fmtCurrency(r.metrics.totalDividends, { decimals: 0 }), score: (r) => r.metrics.totalDividends, higherIsBetter: true },
+    ],
+  },
+  {
+    title: 'Risk & Drawdown',
+    rows: [
+      { label: 'Max Drawdown', render: (r) => fmtPct(r.metrics.maxDrawdown), score: (r) => r.metrics.maxDrawdown, higherIsBetter: true },
+      { label: 'Sharpe (Rf=0)', render: (r) => fmtRatio(r.metrics.sharpe), score: (r) => r.metrics.sharpe, higherIsBetter: true },
+      { label: 'Sortino', render: (r) => fmtRatio(r.metrics.sortino), score: (r) => r.metrics.sortino, higherIsBetter: true },
+      { label: 'Calmar', render: (r) => fmtRatio(r.metrics.calmar), score: (r) => r.metrics.calmar, higherIsBetter: true },
+      { label: 'Volatility (ann.)', render: (r) => fmtPct(r.metrics.volatility), score: (r) => r.metrics.volatility, higherIsBetter: false },
+    ],
+  },
+  {
+    title: 'Trading & Activity',
+    rows: [
+      { label: 'Avg Exposure', render: (r) => fmtPct(r.metrics.avgExposure, 1) },
+      { label: 'Annual Turnover', render: (r) => fmtRatio(r.metrics.annualTurnover, 2, '×') },
+      { label: 'Closed Trades', render: (r) => String(r.metrics.closedTradeCount) },
+      { label: 'Win Rate', render: (r) => fmtPct(r.metrics.winRate, 1), score: (r) => r.metrics.winRate, higherIsBetter: true },
+      { label: 'Total Fees', render: (r) => fmtCurrency(r.metrics.totalFees, { decimals: 2 }), score: (r) => r.metrics.totalFees, higherIsBetter: false },
+    ],
+  },
+  {
+    title: 'Data & Verification',
+    rows: [
+      { label: 'Date Range', render: (r) => `${r.provenance.startDate} → ${r.provenance.endDate}` },
+      { label: 'Sessions', render: (r) => String(r.metrics.sessions) },
+      { label: 'Accounting Check', render: (r) => (r.accounting.passed ? 'Passed' : 'Failed') },
+    ],
+  },
+];
+
 export function CompareView() {
   const { workspaceRuns, compareRunIds, toggleCompareRun, resolvedTheme, selectRun, setRoute } = useApp();
+  const [diffsOnly, setDiffsOnly] = useState(false);
 
   const selected = useMemo(
-    () => compareRunIds.map((id) => workspaceRuns.find((r) => r.id === id)).filter((r): r is NonNullable<typeof r> => Boolean(r)),
+    () =>
+      compareRunIds
+        .map((id) => workspaceRuns.find((r) => r.id === id))
+        .filter((r): r is NonNullable<typeof r> => Boolean(r)),
     [compareRunIds, workspaceRuns]
   );
+
+  const baselineRun = selected[0] ?? null;
 
   const mixedVersions = useMemo(() => {
     if (selected.length < 2) return false;
@@ -23,17 +88,39 @@ export function CompareView() {
     return engines.size > 1 || datasets.size > 1;
   }, [selected]);
 
+  const matrixCategories = useMemo(() => buildComparisonMatrix(selected), [selected]);
+  const totalDiffCount = useMemo(
+    () => matrixCategories.reduce((acc, c) => acc + c.diffCount, 0),
+    [matrixCategories]
+  );
+
+  const visibleCategories = useMemo(() => {
+    if (!diffsOnly || selected.length < 2) return matrixCategories;
+    return matrixCategories
+      .map((cat) => ({ ...cat, rows: cat.rows.filter((r) => r.differs) }))
+      .filter((cat) => cat.rows.length > 0);
+  }, [matrixCategories, diffsOnly, selected.length]);
+
   const overlayOption = useMemo<EChartsOption>(() => {
     void resolvedTheme;
     if (selected.length === 0) return {};
     const theme = readChartTheme();
-    const { textSec, gridLine, surface, border, textMain, sBench } = theme;
+    const { textSec, gridLine, surface, border, textMain, textMuted, sBench } = theme;
     const crosshair = buildCrosshairConfig(theme);
 
     const base = selected[0];
     const step = Math.max(1, Math.floor(base.daily.length / 450));
-    const dates = base.daily.filter((_, i) => i % step === 0 || i === base.daily.length - 1).map((d) => d.date);
+    const dates = base.daily
+      .filter((_, i) => i % step === 0 || i === base.daily.length - 1)
+      .map((d) => d.date);
+
     const benchByDate = new Map(base.daily.map((d) => [d.date, d.benchmarkTwrIndex]));
+    const runMaps = selected.map((run, idx) => ({
+      run,
+      color: readCssVar(SERIES_VARS[idx % 4], SERIES_FALLBACKS[idx % 4]),
+      tag: getRunQuickTag(run),
+      byDate: new Map(run.daily.map((d) => [d.date, d])),
+    }));
 
     const series: EChartsOption['series'] = [
       {
@@ -46,21 +133,17 @@ export function CompareView() {
           return v !== undefined ? Number((v * 100).toFixed(2)) : null;
         }),
       },
-      ...selected.map((run, idx) => {
-        const color = readCssVar(SERIES_VARS[idx % 4], SERIES_FALLBACKS[idx % 4]);
-        const map = new Map(run.daily.map((d) => [d.date, d.twrIndex]));
-        return {
-          name: run.name,
-          type: 'line' as const,
-          showSymbol: false,
-          lineStyle: { color, width: 2 },
-          itemStyle: { color },
-          data: dates.map((dt) => {
-            const v = map.get(dt);
-            return v !== undefined ? Number((v * 100).toFixed(2)) : null;
-          }),
-        };
-      }),
+      ...runMaps.map((entry) => ({
+        name: entry.run.name,
+        type: 'line' as const,
+        showSymbol: false,
+        lineStyle: { color: entry.color, width: 2 },
+        itemStyle: { color: entry.color },
+        data: dates.map((dt) => {
+          const pt = entry.byDate.get(dt);
+          return pt ? Number((pt.twrIndex * 100).toFixed(2)) : null;
+        }),
+      })),
     ];
 
     return {
@@ -71,9 +154,50 @@ export function CompareView() {
         backgroundColor: surface,
         borderColor: border,
         borderWidth: 1,
+        padding: [10, 12],
         textStyle: { color: textMain, fontSize: 12 },
         axisPointer: crosshair,
-        valueFormatter: (v) => (typeof v === 'number' ? v.toFixed(2) : '—'),
+        formatter: (params: unknown) => {
+          const arr = Array.isArray(params) ? params : [];
+          if (arr.length === 0) return '';
+          const dt = String((arr[0] as { axisValueLabel?: string }).axisValueLabel ?? '');
+          const benchIdx = benchByDate.get(dt);
+          const benchPct = benchIdx !== undefined ? (benchIdx - 1) * 100 : null;
+
+          let html = `<div style="min-width:340px;max-width:460px;font-family:inherit;">`;
+          html += `<div style="font-size:11px;font-family:monospace;color:${textMuted};margin-bottom:6px;border-bottom:1px solid ${border};padding-bottom:4px;">${escapeTooltipHtml(dt)} · Normalized Growth (Start = 100)</div>`;
+
+          // Benchmark row
+          if (benchIdx !== undefined && benchPct !== null) {
+            const bSign = benchPct >= 0 ? '+' : '';
+            html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:14px;margin-bottom:6px;font-size:11px;color:${textSec};">`;
+            html += `<span><span style="display:inline-block;width:10px;border-top:2px dashed ${sBench};margin-right:6px;vertical-align:middle;"></span>${escapeTooltipHtml(base.strategySnapshot.benchmarkSymbol)} (Benchmark)</span>`;
+            html += `<span style="font-family:monospace;">${(benchIdx * 100).toFixed(1)} (${bSign}${benchPct.toFixed(1)}%)</span>`;
+            html += `</div>`;
+          }
+
+          for (const entry of runMaps) {
+            const pt = entry.byDate.get(dt);
+            if (!pt) continue;
+            const idxVal = pt.twrIndex * 100;
+            const retPct = (pt.twrIndex - 1) * 100;
+            const ddPct = pt.drawdown * 100;
+            const diffBench = benchPct !== null ? retPct - benchPct : null;
+            html += `<div style="padding:5px 0;border-top:1px solid ${border};">`;
+            html += `<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;">`;
+            html += `<span style="font-weight:600;color:${textMain};max-width:295px;white-space:normal;line-height:1.25;"><span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${entry.color};margin-right:6px;vertical-align:middle;"></span>${escapeTooltipHtml(entry.run.name)}</span>`;
+            html += `<span style="font-family:monospace;font-weight:600;color:${textMain};white-space:nowrap;">${idxVal.toFixed(1)} <span style="font-weight:400;color:${textSec};">(${retPct >= 0 ? '+' : ''}${retPct.toFixed(1)}%)</span></span>`;
+            html += `</div>`;
+            html += `<div style="display:flex;justify-content:space-between;gap:10px;font-size:10px;color:${textMuted};margin-top:2px;font-family:monospace;">`;
+            html += `<span>${escapeTooltipHtml(entry.tag)}</span>`;
+            html += `<span style="white-space:nowrap;">DD ${ddPct.toFixed(1)}%${diffBench !== null ? ` · vsB ${diffBench >= 0 ? '+' : ''}${diffBench.toFixed(1)}pp` : ''}</span>`;
+            html += `</div>`;
+            html += `</div>`;
+          }
+
+          html += `</div>`;
+          return html;
+        },
       },
       grid: { left: 52, right: 16, top: 20, bottom: 28 },
       xAxis: {
@@ -100,70 +224,78 @@ export function CompareView() {
     };
   }, [selected, resolvedTheme]);
 
-  const ruleDiffs = useMemo(() => {
-    if (selected.length < 2) return [];
-    return diffStrategies(selected[0].strategySnapshot, selected[1].strategySnapshot);
-  }, [selected]);
-
-  const metricRows = [
-    { label: 'Ending Wealth', get: (r: typeof selected[number]) => fmtCurrency(r.metrics.endingWealth) },
-    { label: 'CAGR (TWR)', get: (r: typeof selected[number]) => fmtPct(r.metrics.cagr) },
-    { label: 'Net CAGR Diff vs Bench', get: (r: typeof selected[number]) => fmtPp(r.metrics.cagrDiffPp) },
-    { label: 'Max Drawdown', get: (r: typeof selected[number]) => fmtPct(r.metrics.maxDrawdown) },
-    { label: 'Sharpe (Rf=0)', get: (r: typeof selected[number]) => fmtRatio(r.metrics.sharpe) },
-    { label: 'Sortino', get: (r: typeof selected[number]) => fmtRatio(r.metrics.sortino) },
-    { label: 'Calmar', get: (r: typeof selected[number]) => fmtRatio(r.metrics.calmar) },
-    { label: 'Volatility (ann.)', get: (r: typeof selected[number]) => fmtPct(r.metrics.volatility) },
-    { label: 'Avg Exposure', get: (r: typeof selected[number]) => fmtPct(r.metrics.avgExposure, 1) },
-    { label: 'Annual Turnover', get: (r: typeof selected[number]) => fmtRatio(r.metrics.annualTurnover, 2, '×') },
-    { label: 'Closed Trades', get: (r: typeof selected[number]) => String(r.metrics.closedTradeCount) },
-    { label: 'Win Rate', get: (r: typeof selected[number]) => fmtPct(r.metrics.winRate, 1) },
-    { label: 'Total Fees', get: (r: typeof selected[number]) => fmtCurrency(r.metrics.totalFees, { decimals: 2 }) },
-    { label: 'Sessions', get: (r: typeof selected[number]) => String(r.metrics.sessions) },
-    { label: 'Accounting Check', get: (r: typeof selected[number]) => (r.accounting.passed ? 'Passed' : 'Failed') },
-  ];
-
   return (
     <div className="space-y-4">
-      <div>
-        <h1 className="text-[22px] font-semibold text-[var(--ql-text)]">Compare Runs</h1>
-        <p className="text-[13px] text-[var(--ql-text-secondary)]">
-          Select up to four saved runs to compare normalized wealth (TWR = 100), risk-adjusted metrics, and exact parameter differences.
-        </p>
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div>
+          <h1 className="text-[22px] font-semibold text-[var(--ql-text)]">Compare Runs</h1>
+          <p className="text-[13px] text-[var(--ql-text-secondary)]">
+            Select up to four saved runs to compare normalized wealth, performance metrics, and every rule category. Hover any run for its full specification breakdown.
+          </p>
+        </div>
+        <span className="text-[11px] text-[var(--ql-text-muted)] font-mono-id">
+          {selected.length} / 4 selected
+        </span>
       </div>
 
-      {/* Run picker */}
-      <div className="ql-surface rounded-[8px] p-3.5">
-        <div className="text-[12px] font-medium text-[var(--ql-text-secondary)] mb-2">
-          Saved Runs ({workspaceRuns.length})
+      {/* Run picker with concise signatures & rich hover cards */}
+      <div className="ql-surface rounded-[8px] p-3.5 space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-[12px] font-medium text-[var(--ql-text-secondary)]">
+            Saved Runs ({workspaceRuns.length})
+          </div>
+          <div className="inline-flex items-center gap-1 text-[11px] text-[var(--ql-text-muted)]">
+            <Info className="w-3 h-3" /> Hover any run card to inspect all 8 rule categories
+          </div>
         </div>
         {workspaceRuns.length === 0 ? (
           <div className="text-[13px] text-[var(--ql-text-muted)]">No saved runs in this workspace yet.</div>
         ) : (
-          <div className="flex flex-wrap gap-2">
+          <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-2">
             {workspaceRuns.map((r) => {
               const idx = compareRunIds.indexOf(r.id);
               const checked = idx >= 0;
+              const colorVar = checked ? `var(${SERIES_VARS[idx % 4]})` : undefined;
+              const tag = getRunQuickTag(r);
               return (
-                <button
+                <StrategyHoverCard
                   key={r.id}
-                  type="button"
-                  onClick={() => toggleCompareRun(r.id)}
-                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-[6px] border text-[12px] transition-colors ${
-                    checked
-                      ? 'border-[var(--ql-accent)] bg-[var(--ql-accent-soft)] text-[var(--ql-text)] font-medium'
-                      : 'border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)]'
-                  }`}
+                  run={r}
+                  accentColor={colorVar}
+                  baselineRun={checked && idx > 0 ? baselineRun : null}
+                  className="w-full"
                 >
-                  {checked && (
-                    <span
-                      className="w-2.5 h-2.5 rounded-[2px] shrink-0"
-                      style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
-                    />
-                  )}
-                  <span className="max-w-[200px] truncate">{r.name}</span>
-                  <span className="font-mono-id text-[11px] text-[var(--ql-text-muted)]">{fmtPct(r.metrics.cagr)}</span>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleCompareRun(r.id)}
+                    className={`w-full text-left px-3 py-2 rounded-[6px] border transition-colors flex flex-col gap-1 ${
+                      checked
+                        ? 'border-[var(--ql-accent)] bg-[var(--ql-accent-soft)] text-[var(--ql-text)]'
+                        : 'border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-border-strong,var(--ql-border))]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 min-w-0">
+                      <span className="inline-flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-[2px] shrink-0 border border-[var(--ql-border)]"
+                          style={{ backgroundColor: colorVar ?? 'transparent' }}
+                        />
+                        <span className={`text-[12px] truncate ${checked ? 'font-semibold text-[var(--ql-text)]' : 'font-medium'}`}>
+                          {r.name}
+                        </span>
+                      </span>
+                      <span className="font-mono-id text-[11px] font-medium text-[var(--ql-text)] shrink-0">
+                        {fmtPct(r.metrics.cagr)}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 text-[10px] font-mono-id text-[var(--ql-text-muted)] pl-4">
+                      <span className="truncate">{tag}</span>
+                      <span className="shrink-0">
+                        {r.provenance.startDate.slice(0, 4)}–{r.provenance.endDate.slice(0, 4)}
+                      </span>
+                    </div>
+                  </button>
+                </StrategyHoverCard>
               );
             })}
           </div>
@@ -178,90 +310,240 @@ export function CompareView() {
 
       {selected.length > 0 && (
         <>
+          {/* Overlay Growth Chart */}
           <div className="ql-surface rounded-[8px] overflow-hidden">
             <div className="px-4 py-2.5 border-b border-[var(--ql-border)] flex flex-wrap items-center justify-between gap-2">
               <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">Normalized Growth Index (Start = 100)</h2>
               <div className="flex flex-wrap items-center gap-3 text-[12px] text-[var(--ql-text-secondary)]">
                 {selected.map((r, idx) => (
-                  <span key={r.id} className="inline-flex items-center gap-1.5">
-                    <span className="w-3 h-0.5" style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }} />
-                    {r.name}
-                  </span>
+                  <StrategyHoverCard
+                    key={r.id}
+                    run={r}
+                    accentColor={`var(${SERIES_VARS[idx % 4]})`}
+                    baselineRun={idx > 0 ? baselineRun : null}
+                  >
+                    <span className="inline-flex items-center gap-1.5 cursor-help border-b border-dotted border-transparent hover:border-[var(--ql-border)]">
+                      <span className="w-3 h-0.5" style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }} />
+                      <span className="text-[var(--ql-text)] font-medium">{r.name}</span>
+                      <span className="hidden lg:inline font-mono-id text-[10px] text-[var(--ql-text-muted)]">
+                        ({getRunQuickTag(r).split(' · ').slice(0, 2).join(' · ')})
+                      </span>
+                    </span>
+                  </StrategyHoverCard>
                 ))}
               </div>
             </div>
             <div className="p-2">
-              <EChartBox option={overlayOption} height={320} />
+              <EChartBox option={overlayOption} height={330} />
             </div>
           </div>
 
+          {/* Categorized Metrics Table */}
           <div className="ql-surface rounded-[8px] overflow-x-auto">
             <table className="w-full text-[13px] tabular-nums">
               <thead>
                 <tr className="border-b border-[var(--ql-border)] bg-[var(--ql-raised)] text-[var(--ql-text-secondary)]">
-                  <th className="px-4 py-2 text-left font-medium">Metric</th>
-                  {selected.map((r) => (
-                    <th key={r.id} className="px-4 py-2 text-right font-medium">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          selectRun(r.id);
-                          setRoute('overview');
-                        }}
-                        className="hover:text-[var(--ql-accent)] hover:underline"
+                  <th className="px-4 py-2.5 text-left font-medium w-[220px]">Metric</th>
+                  {selected.map((r, idx) => (
+                    <th key={r.id} className="px-4 py-2.5 text-right font-medium">
+                      <StrategyHoverCard
+                        run={r}
+                        accentColor={`var(${SERIES_VARS[idx % 4]})`}
+                        baselineRun={idx > 0 ? baselineRun : null}
+                        className="justify-end"
                       >
-                        {r.name}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            selectRun(r.id);
+                            setRoute('overview');
+                          }}
+                          className="flex flex-col items-end gap-0.5 text-right hover:text-[var(--ql-accent)] transition-colors"
+                        >
+                          <div className="flex items-center justify-end gap-1.5">
+                            <span
+                              className="w-2 h-2 rounded-[2px] shrink-0"
+                              style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
+                            />
+                            <span className="text-[var(--ql-text)] hover:underline leading-tight">{r.name}</span>
+                          </div>
+                          <div className="text-[10px] font-normal font-mono-id text-[var(--ql-text-muted)]">
+                            {getRunQuickTag(r)}
+                          </div>
+                        </button>
+                      </StrategyHoverCard>
                     </th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {metricRows.map((row) => (
-                  <tr key={row.label} className="border-b border-[var(--ql-border-subtle)] last:border-b-0">
-                    <td className="px-4 py-2 text-[var(--ql-text-secondary)]">{row.label}</td>
-                    {selected.map((r) => (
-                      <td key={r.id} className="px-4 py-2 text-right font-medium text-[var(--ql-text)]">
-                        {row.get(r)}
-                      </td>
-                    ))}
-                  </tr>
+                {METRIC_GROUPS.map((group) => (
+                  <GroupRows key={group.title} group={group} selected={selected} />
                 ))}
               </tbody>
             </table>
           </div>
 
-          {selected.length >= 2 && (
-            <div className="ql-surface rounded-[8px] p-4 space-y-2">
-              <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">
-                Parameter Differences: {selected[0].name} vs {selected[1].name}
-              </h2>
-              {ruleDiffs.length === 0 ? (
-                <div className="text-[13px] text-[var(--ql-text-muted)]">Identical strategy parameters.</div>
-              ) : (
+          {/* Side-by-side 8-category Strategy Configuration Matrix (all 1-4 runs) */}
+          <div className="ql-surface rounded-[8px] overflow-hidden">
+            <div className="px-4 py-3 border-b border-[var(--ql-border)] flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">
+                  Strategy Configuration Matrix ({selected.length} {selected.length === 1 ? 'run' : 'runs'})
+                </h2>
+                <p className="text-[11px] text-[var(--ql-text-muted)]">
+                  Side-by-side breakdown of every rule, asset, filter, risk control, cost setting, and data source.
+                  {selected.length >= 2 && ` ${totalDiffCount} setting${totalDiffCount === 1 ? '' : 's'} differ across selected runs.`}
+                </p>
+              </div>
+              {selected.length >= 2 && (
+                <div className="flex items-center gap-1 border border-[var(--ql-border)] rounded-[5px] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDiffsOnly(false)}
+                    className={`px-2 py-0.5 rounded-[3px] ${!diffsOnly ? 'bg-[var(--ql-raised)] text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+                  >
+                    All settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiffsOnly(true)}
+                    className={`px-2 py-0.5 rounded-[3px] ${diffsOnly ? 'bg-[var(--ql-accent-soft)] text-[var(--ql-accent)] font-medium' : 'text-[var(--ql-text-muted)]'}`}
+                  >
+                    Differences only ({totalDiffCount})
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {visibleCategories.length === 0 ? (
+              <div className="px-4 py-6 text-[13px] text-[var(--ql-text-muted)] text-center">
+                All selected runs share identical strategy settings and dataset provenance.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
                 <table className="w-full text-[12px]">
                   <thead>
-                    <tr className="border-b border-[var(--ql-border)] text-[var(--ql-text-secondary)]">
-                      <th className="py-1.5 text-left font-medium">Field</th>
-                      <th className="py-1.5 text-left font-medium">{selected[0].name}</th>
-                      <th className="py-1.5 text-left font-medium">{selected[1].name}</th>
+                    <tr className="border-b border-[var(--ql-border)] bg-[var(--ql-raised)] text-[var(--ql-text-secondary)]">
+                      <th className="px-4 py-2 text-left font-medium w-[200px]">Category / Setting</th>
+                      {selected.map((r, idx) => (
+                        <th key={r.id} className="px-4 py-2 text-left font-medium min-w-[180px]">
+                          <span className="inline-flex items-center gap-1.5 text-[var(--ql-text)]">
+                            <span
+                              className="w-2 h-2 rounded-[2px] shrink-0"
+                              style={{ backgroundColor: `var(${SERIES_VARS[idx % 4]})` }}
+                            />
+                            <span className="truncate max-w-[210px]">{r.name}</span>
+                          </span>
+                        </th>
+                      ))}
                     </tr>
                   </thead>
                   <tbody>
-                    {ruleDiffs.map((d) => (
-                      <tr key={d.field} className="border-b border-[var(--ql-border-subtle)] last:border-b-0">
-                        <td className="py-1.5 text-[var(--ql-text-secondary)]">{d.field}</td>
-                        <td className="py-1.5 font-mono-id text-[var(--ql-text)]">{d.before}</td>
-                        <td className="py-1.5 font-mono-id text-[var(--ql-accent)]">{d.after}</td>
-                      </tr>
+                    {visibleCategories.map((cat) => (
+                      <MatrixCategoryRows key={cat.id} category={cat} colCount={selected.length} />
                     ))}
                   </tbody>
                 </table>
-              )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
         </>
       )}
     </div>
+  );
+}
+
+function GroupRows({ group, selected }: { group: MetricGroupDef; selected: BacktestRun[] }) {
+  return (
+    <>
+      <tr className="bg-[var(--ql-canvas)] border-b border-[var(--ql-border)]">
+        <td
+          colSpan={selected.length + 1}
+          className="px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ql-text-muted)]"
+        >
+          {group.title}
+        </td>
+      </tr>
+      {group.rows.map((row) => {
+        let bestIdx = -1;
+        if (selected.length >= 2 && row.score) {
+          const vals = selected.map((r) => row.score!(r));
+          const finite = vals.filter((v): v is number => v !== null && Number.isFinite(v));
+          if (finite.length >= 2 && new Set(finite).size > 1) {
+            const target = row.higherIsBetter ? Math.max(...finite) : Math.min(...finite);
+            bestIdx = vals.findIndex((v) => v === target);
+          }
+        }
+        return (
+          <tr key={row.label} className="border-b border-[var(--ql-border-subtle)] last:border-b-0">
+            <td className="px-4 py-2 text-[var(--ql-text-secondary)]">{row.label}</td>
+            {selected.map((r, i) => (
+              <td
+                key={r.id}
+                className={`px-4 py-2 text-right font-medium ${
+                  i === bestIdx ? 'text-[var(--ql-positive)]' : 'text-[var(--ql-text)]'
+                }`}
+              >
+                {row.render(r)}
+              </td>
+            ))}
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
+function MatrixCategoryRows({
+  category,
+  colCount,
+}: {
+  category: ReturnType<typeof buildComparisonMatrix>[number];
+  colCount: number;
+}) {
+  return (
+    <>
+      <tr className="bg-[var(--ql-canvas)] border-b border-[var(--ql-border)]">
+        <td
+          colSpan={colCount + 1}
+          className="px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ql-accent)]"
+        >
+          {category.category}
+          {category.diffCount > 0 && (
+            <span className="ml-2 font-mono-id text-[10px] text-[var(--ql-text-muted)] font-normal normal-case tracking-normal">
+              ({category.diffCount} {category.diffCount === 1 ? 'diff' : 'diffs'})
+            </span>
+          )}
+        </td>
+      </tr>
+      {category.rows.map((row) => (
+        <tr
+          key={`${category.id}:${row.label}`}
+          className={`border-b border-[var(--ql-border-subtle)] last:border-b-0 ${
+            row.differs ? 'bg-[var(--ql-accent-soft)]' : ''
+          }`}
+        >
+          <td className="px-4 py-2 text-[var(--ql-text-secondary)] whitespace-nowrap">
+            {row.label}
+            {row.differs && (
+              <span className="ml-1.5 text-[9px] uppercase tracking-wide text-[var(--ql-accent)] font-semibold">
+                diff
+              </span>
+            )}
+          </td>
+          {row.values.map((val, i) => (
+            <td
+              key={i}
+              className={`px-4 py-2 font-mono-id break-words max-w-[260px] ${
+                row.differs ? 'text-[var(--ql-text)] font-medium' : 'text-[var(--ql-text-secondary)]'
+              }`}
+            >
+              {val}
+            </td>
+          ))}
+        </tr>
+      ))}
+    </>
   );
 }
