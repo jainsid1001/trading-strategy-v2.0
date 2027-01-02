@@ -32,7 +32,7 @@ export function TrustView() {
         <div className="min-w-0 max-w-2xl">
           <h1 className="text-[22px] font-semibold text-[var(--ql-text)]">Can I Trust This?</h1>
           <p className="text-[13px] text-[var(--ql-text-secondary)]">
-            Skeptical institutional 0–100 score. Backtests are heavily penalized and capped until backed by t ≥ 3.0, reconciled trials, and post-freeze proof.
+            Realistic 0–100 score weighing execution, data quality, statistical rigor, fragility, and forward proof. Backtests cap at 72 until backed by live post-freeze results.
           </p>
         </div>
         {engineChecks === null && (
@@ -42,14 +42,14 @@ export function TrustView() {
         )}
       </div>
 
-      {/* Harsh Trust Score (0–100) + 5-pillar breakdown + explicit deductions */}
+      {/* Realistic Trust Score (0–100) + 5-pillar breakdown + explicit deductions */}
       {activeRun && (
         <div className="ql-surface rounded-[8px] p-4 space-y-4">
           <div className="grid grid-cols-1 lg:grid-cols-[240px_1fr] gap-5 items-start">
             <div className="space-y-2.5 lg:border-r lg:border-[var(--ql-border-subtle)] lg:pr-5">
               <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-[var(--ql-text-muted)]">
                 <ShieldCheck className="w-3.5 h-3.5" style={{ color: getTierColor(trust.trustScore.tier) }} />
-                Skeptical Trust Score
+                Trust Score
               </div>
               <div className="flex items-baseline gap-2 tabular-nums">
                 <span

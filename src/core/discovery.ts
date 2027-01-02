@@ -1627,11 +1627,11 @@ function computeFastTrustScore(
   const allChecksPassed = engineChecks !== null && engineChecks.length > 0 && !anyCheckFailed;
   const calcFailed = anyCheckFailed;
 
-  const accountingPts = 6;
-  const timingPts = 6;
-  const enginePts = allChecksPassed ? 5 : 0;
+  const accountingPts = 7;
+  const timingPts = 7;
+  const enginePts = allChecksPassed ? 3 : anyCheckFailed ? 0 : 1;
   const cappedRatio = metrics.fillCount > 0 ? metrics.cappedFillCount / metrics.fillCount : 0;
-  const gapPts = metrics.cappedFillCount === 0 ? 3 : cappedRatio <= 0.02 ? 1 : 0;
+  const gapPts = metrics.cappedFillCount === 0 ? 3 : cappedRatio <= 0.02 ? 2 : 1;
   const calcEarned = accountingPts + timingPts + enginePts + gapPts;
 
   const hasPit = strategy.pitMembership?.enabled === true;
@@ -1640,32 +1640,48 @@ function computeFastTrustScore(
     : dataset.meta.readiness === 'invalid'
     ? 0
     : dataset.meta.readiness === 'verified'
-    ? 8
+    ? 10
     : dataset.meta.readiness === 'limited'
-    ? 3
-    : 1;
+    ? 7
+    : 3;
   const boundaryPts = cache.withinBoundary ? 6 : 0;
   const survivorshipPts = isPractice
     ? 0
     : hasPit
     ? dataset.meta.readiness === 'verified'
-      ? 6
-      : 2
+      ? 4
+      : 3
     : cache.isEtfUniverse
     ? 4
-    : 0;
+    : 1;
   const dataEarned = dataReadinessPts + boundaryPts + survivorshipPts;
 
   const years = metrics.yearsElapsed;
-  const sampleSpanPts = isPractice ? 0 : years >= 20 ? 8 : years >= 15 ? 5 : years >= 10 ? 3 : years >= 5 ? 1 : 0;
+  const sampleSpanPts = isPractice
+    ? 0
+    : years >= 20
+    ? 7
+    : years >= 15
+    ? 6
+    : years >= 10
+    ? 5
+    : years >= 7
+    ? 3
+    : years >= 5
+    ? 2
+    : 0;
   const tradesPts = isPractice
     ? 0
     : metrics.closedTradeCount >= 300
-    ? 6
+    ? 5
     : metrics.closedTradeCount >= 150
     ? 4
     : metrics.closedTradeCount >= 75
+    ? 3
+    : metrics.closedTradeCount >= 40
     ? 2
+    : metrics.closedTradeCount >= 20
+    ? 1
     : 0;
   const distinctHashes = new Set(
     ledger.filter((e) => e.workspace === 'research' && e.kind === 'run').map((e) => e.configHash).filter(Boolean)
@@ -1675,25 +1691,31 @@ function computeFastTrustScore(
     ? 0
     : budgets.priorExternalUsageReconciled
     ? distinctHashes <= 2
-      ? 6
+      ? 5
       : distinctHashes <= 5
       ? 4
       : withinBudget
-      ? 2
-      : 0
+      ? 3
+      : 1
     : distinctHashes <= 3
-    ? 1
-    : 0;
+    ? 2
+    : 1;
 
   const tStat = metrics.tStat;
   const diffPp = metrics.cagrDiffPp;
   const tStatPts = isPractice || tStat === null || (diffPp !== null && diffPp <= 0)
     ? 0
     : tStat >= 3.0
-    ? 5
+    ? 8
+    : tStat >= 2.5
+    ? 6
     : tStat >= 2.0
+    ? 5
+    : tStat >= 1.5
     ? 3
     : tStat >= 1.0
+    ? 2
+    : tStat >= 0.5
     ? 1
     : 0;
   const rigorEarned = sampleSpanPts + tradesPts + selectionPts + tStatPts;
@@ -1701,11 +1723,34 @@ function computeFastTrustScore(
   const effBps = strategy.execution.feeMode === 'all_in_bps'
     ? strategy.execution.allInBpsPerSide
     : strategy.execution.spreadBps + strategy.execution.slippageBps;
-  const costPts = isPractice ? 0 : effBps >= 20 ? 5 : effBps >= 10 ? 3 : effBps >= 5 ? 1 : 0;
+  const costPts = isPractice
+    ? 0
+    : effBps >= 15
+    ? 5
+    : effBps >= 10
+    ? 4
+    : effBps >= 5
+    ? 3
+    : effBps >= 2
+    ? 2
+    : effBps > 0
+    ? 1
+    : 0;
   const turnover = metrics.annualTurnover;
-  const turnoverPts = isPractice || turnover === null ? 0 : turnover <= 2 ? 4 : turnover <= 4 ? 2 : turnover <= 8 ? 1 : 0;
+  const turnoverPts =
+    isPractice || turnover === null
+      ? 0
+      : turnover <= 2
+      ? 4
+      : turnover <= 4
+      ? 3
+      : turnover <= 8
+      ? 2
+      : turnover <= 15
+      ? 1
+      : 0;
   const effHoldings = metrics.avgHoldings;
-  const diversificationPts = isPractice ? 0 : effHoldings >= 10 ? 3 : effHoldings >= 4 ? 2 : effHoldings >= 2 ? 1 : 0;
+  const diversificationPts = isPractice ? 0 : effHoldings >= 8 ? 3 : effHoldings >= 3 ? 2 : effHoldings >= 2 ? 1 : 0;
   const mddMag = Math.abs(metrics.maxDrawdown);
   const tailPts = isPractice
     ? 0
@@ -1713,7 +1758,7 @@ function computeFastTrustScore(
     ? 3
     : mddMag <= 0.25 && metrics.longestUnderwaterSessions <= 504
     ? 2
-    : mddMag <= 0.4
+    : mddMag <= 0.35
     ? 1
     : 0;
   const realismEarned = costPts + turnoverPts + diversificationPts + tailPts;
@@ -1723,27 +1768,23 @@ function computeFastTrustScore(
   const forwardEarned = !matchingForward
     ? 0
     : obsCount === 0
-    ? 1
+    ? 2
     : obsCount < 20
-    ? 3
+    ? 5
     : obsCount < 60
-    ? 7
+    ? 9
     : obsCount < 252
-    ? 12
+    ? 14
     : 20;
 
   const rawSubtotal = calcEarned + dataEarned + rigorEarned + realismEarned + forwardEarned;
 
   const penalties: TrustScorePenalty[] = [];
-  if (!isPractice && effBps === 0) penalties.push({ id: 'pen_zero_cost', label: 'Zero transaction costs', points: -12, reason: '0 bp/side ignores spreads, fees, and slippage.' });
-  else if (!isPractice && effBps < 5) penalties.push({ id: 'pen_thin_cost', label: 'Ultra-thin cost assumption', points: -6, reason: `${effBps} bp/side is unrealistically low.` });
+  if (!isPractice && effBps === 0) penalties.push({ id: 'pen_zero_cost', label: 'Zero transaction costs', points: -10, reason: '0 bp/side ignores spreads, fees, and slippage.' });
+  else if (!isPractice && effBps < 3) penalties.push({ id: 'pen_thin_cost', label: 'Very thin cost assumption', points: -4, reason: `${effBps} bp/side may understate live execution costs.` });
   if (!isPractice && diffPp !== null && diffPp < 0) penalties.push({ id: 'pen_underperf', label: 'Trailed benchmark net of costs', points: -8, reason: `${diffPp.toFixed(2)} pp/yr vs ${strategy.benchmarkSymbol}.` });
-  if (!isPractice && !budgets.priorExternalUsageReconciled) penalties.push({ id: 'pen_trials', label: 'Unknown prior research trials', points: -6, reason: 'Offline/external snooping count is unreconciled.' });
-  if (!isPractice && (!matchingForward || obsCount === 0)) penalties.push({ id: 'pen_no_forward', label: 'Backtest-only (zero forward proof)', points: -5, reason: 'No post-freeze prospective observations.' });
-  if (!isPractice && years < 15) penalties.push({ id: 'pen_short_hist', label: 'Insufficient market history', points: -5, reason: `${years.toFixed(1)} yrs < 15 yrs.` });
-  if (!isPractice) penalties.push({ id: 'pen_single_feed', label: 'Unverified single price feed', points: -4, reason: 'No independent second-source audit.' });
-  if (!isPractice && !cache.isEtfUniverse && !hasPit) penalties.push({ id: 'pen_survivorship', label: 'Non-PIT single-stock universe', points: -8, reason: 'Survivorship bias risk.' });
-  if (!isPractice && metrics.closedTradeCount < 50) penalties.push({ id: 'pen_few_trades', label: 'Underpowered trade sample', points: -6, reason: `Only ${metrics.closedTradeCount} closed trades (< 50).` });
+  if (!isPractice && !cache.isEtfUniverse && !hasPit) penalties.push({ id: 'pen_survivorship', label: 'Non-PIT single-stock universe', points: -5, reason: 'Curated surviving equities can modestly overstate returns.' });
+  if (!isPractice && metrics.closedTradeCount < 30) penalties.push({ id: 'pen_few_trades', label: 'Very small trade sample', points: -4, reason: `Only ${metrics.closedTradeCount} closed trades (< 30).` });
 
   let knobCount = 0;
   knobCount += strategy.entryFilter.conditions.filter((c) => c.enabled).length;
@@ -1753,12 +1794,12 @@ function computeFastTrustScore(
   if (strategy.risk.trailingStopPct !== null) knobCount++;
   if (strategy.risk.takeProfitPct !== null) knobCount++;
   if (strategy.risk.maxDrawdownCashPct !== null) knobCount++;
-  if (knobCount >= 6) penalties.push({ id: 'pen_overfit_high', label: 'High rule/stop complexity', points: -6, reason: `${knobCount} active knobs.` });
-  else if (knobCount >= 4) penalties.push({ id: 'pen_overfit_med', label: 'Moderate rule complexity', points: -3, reason: `${knobCount} active knobs.` });
+  if (!isPractice && knobCount >= 6) penalties.push({ id: 'pen_overfit_high', label: 'High rule/stop complexity', points: -5, reason: `${knobCount} active knobs.` });
+  else if (!isPractice && knobCount >= 4) penalties.push({ id: 'pen_overfit_med', label: 'Moderate rule complexity', points: -2, reason: `${knobCount} active knobs.` });
 
-  if (!isPractice && turnover !== null && turnover > 6) penalties.push({ id: 'pen_turnover', label: 'Elevated annual turnover', points: -4, reason: `${turnover.toFixed(1)}×/yr.` });
-  if (!isPractice && mddMag > 0.35) penalties.push({ id: 'pen_mdd', label: 'Severe max drawdown', points: -5, reason: `${(metrics.maxDrawdown * 100).toFixed(1)}% loss.` });
-  if (!isPractice && metrics.cappedFillCount > 0) penalties.push({ id: 'pen_capped', label: 'Gap-up affordability caps', points: -2, reason: `${metrics.cappedFillCount} capped fill(s).` });
+  if (!isPractice && turnover !== null && turnover > 10) penalties.push({ id: 'pen_turnover', label: 'Very high annual turnover', points: -3, reason: `${turnover.toFixed(1)}×/yr.` });
+  if (!isPractice && mddMag > 0.45) penalties.push({ id: 'pen_mdd', label: 'Extreme max drawdown', points: -4, reason: `${(metrics.maxDrawdown * 100).toFixed(1)}% loss.` });
+  if (!isPractice && cappedRatio > 0.05) penalties.push({ id: 'pen_capped', label: 'Frequent gap-up cash caps', points: -1, reason: `${(cappedRatio * 100).toFixed(1)}% capped fills.` });
 
   const totalPenalties = penalties.reduce((sum, p) => sum + p.points, 0);
   const preCapScore = Math.max(0, Math.min(100, rawSubtotal + totalPenalties));
@@ -1768,9 +1809,9 @@ function computeFastTrustScore(
   if (isPractice) caps.push({ cap: 20, reason: 'Capped at 20: synthetic practice data.' });
   if (!isPractice && !cache.withinBoundary) caps.push({ cap: 10, reason: 'Capped at 10: historical boundary violated.' });
   if (!isPractice && dataset.meta.readiness === 'invalid') caps.push({ cap: 15, reason: 'Capped at 15: dataset invalid.' });
-  if (!isPractice && (!matchingForward || obsCount < 20)) caps.push({ cap: 49, reason: 'Capped at 49: backtest-only.' });
-  if (!isPractice && engineChecks === null) caps.push({ cap: 55, reason: 'Capped at 55: engine checks unrun.' });
-  if (!isPractice && tStat !== null && tStat < 2.0) caps.push({ cap: 59, reason: `Capped at 59: t-stat (${tStat.toFixed(2)}) < 2.00.` });
+  if (!isPractice && (!matchingForward || obsCount < 20)) caps.push({ cap: 72, reason: 'Capped at 72: backtest-only (< 20 forward observations).' });
+  else if (!isPractice && obsCount < 252) caps.push({ cap: 84, reason: 'Capped at 84: under 1 full year of forward proof.' });
+  if (!isPractice && tStat !== null && tStat < 1.5) caps.push({ cap: 62, reason: `Capped at 62: t-stat (${tStat.toFixed(2)}) < 1.50.` });
 
   let capApplied: number | null = null;
   let cappedReason: string | null = null;
@@ -1794,9 +1835,9 @@ function computeFastTrustScore(
     ? 'Strong'
     : finalScore >= 60
     ? 'Moderate'
-    : finalScore >= 40
+    : finalScore >= 45
     ? 'Skeptical'
-    : finalScore >= 25
+    : finalScore >= 30
     ? 'Weak'
     : 'Critical';
 

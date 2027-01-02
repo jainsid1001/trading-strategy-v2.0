@@ -22,6 +22,7 @@ import {
   sortDiscoveryCandidates,
 } from './discovery';
 import { computeStrategyCacheKey, runBacktest } from './engine';
+import { describeStrategyInPlainEnglish, formatLookbackHuman } from './explain';
 import { evaluateIndicatorAt, INDICATOR_LIST } from './indicators';
 import { buildParsedResultFromGemini, diffStrategies, parseEnglishStrategy } from './parser';
 import { buildOfflineHtmlReport } from './export';
@@ -568,7 +569,7 @@ test('Comparison profile, quick tag, and 8-category diff matrix accurately highl
   assert.equal(escapeTooltipHtml('<script>"x"&y</script>'), '&lt;script&gt;&quot;x&quot;&amp;y&lt;/script&gt;');
 });
 
-test('Harsh trust score (0-100) enforces penalties, t-stat hurdle, and strict caps', () => {
+test('Realistic trust score (0-100) avoids double-counting while keeping strict caps on failures and zero-cost runs', () => {
   const dsPractice = generatePracticeDataset(PRACTICE_SEED);
   const runPractice = runBacktest(createPracticeExampleStrategy(), dsPractice);
   const trustPractice = evaluateTrustEvidence(runPractice, dsPractice, null, [], DEFAULT_RESEARCH_BUDGETS, []);
@@ -590,16 +591,19 @@ test('Harsh trust score (0-100) enforces penalties, t-stat hurdle, and strict ca
   assert.equal(trustNoChecks.trustScore.rawSubtotal, pillarSum);
   const penaltySum = trustNoChecks.trustScore.penalties.reduce((a, b) => a + b.points, 0);
   assert.equal(trustNoChecks.trustScore.totalPenalties, penaltySum);
-  assert.ok(trustNoChecks.trustScore.totalPenalties < 0, 'Expected active harsh deductions on backtest-only run');
+  assert.ok(trustNoChecks.trustScore.totalPenalties <= 0, 'Expected non-positive penalties');
   assert.equal(
     trustNoChecks.trustScore.preCapScore,
     Math.max(0, Math.min(100, pillarSum + penaltySum))
   );
-  // Backtest-only without forward proof must be harshly capped <= 49.
-  assert.ok(trustWithChecks.trustScore.score <= 49, `Expected backtest-only score <= 49, got ${trustWithChecks.trustScore.score}`);
-  assert.equal(trustWithChecks.trustScore.rawSubtotal - trustNoChecks.trustScore.rawSubtotal, 5);
+  // Backtest-only real ETF run should land in a realistic range without forward proof (capped <= 72).
+  assert.ok(
+    trustWithChecks.trustScore.score >= 35 && trustWithChecks.trustScore.score <= 72,
+    `Expected realistic backtest-only score in [35, 72], got ${trustWithChecks.trustScore.score}`
+  );
+  assert.equal(trustWithChecks.trustScore.rawSubtotal - trustNoChecks.trustScore.rawSubtotal, 2);
 
-  // Zero-cost assumption incurs an even harsher penalty.
+  // Zero-cost assumption incurs a clear penalty and drops the score.
   const zeroCostStrat = {
     ...createRealMarketMomentumStrategy(),
     execution: { ...createRealMarketMomentumStrategy().execution, allInBpsPerSide: 0 },
@@ -610,7 +614,7 @@ test('Harsh trust score (0-100) enforces penalties, t-stat hurdle, and strict ca
     trustZeroCost.trustScore.penalties.some((p) => p.id === 'pen_zero_cost'),
     'Expected zero-cost penalty flag'
   );
-  assert.ok(trustZeroCost.trustScore.score <= trustWithChecks.trustScore.score);
+  assert.ok(trustZeroCost.trustScore.score < trustWithChecks.trustScore.score);
 
   const brokenRun = { ...runReal, accounting: { ...runReal.accounting, passed: false } };
   const trustBroken = evaluateTrustEvidence(brokenRun, dsReal, checks, [], DEFAULT_RESEARCH_BUDGETS, []);
@@ -837,3 +841,51 @@ test('US Large-Cap individual stock panel (120 real equities) powers Strategy Di
   assert.equal(res.podiums.pure_return.length, 3);
   assert.equal(res.podiums.sharpe.length, 3);
 });
+
+test('Plain-English strategy explainer produces clear readable descriptions for discovery & custom strategies', () => {
+  assert.equal(formatLookbackHuman(126), 'about 6 months');
+  assert.equal(formatLookbackHuman(189), 'about 9 months');
+  assert.equal(formatLookbackHuman(252), 'about 1 year');
+
+  const base = createRealMarketMomentumStrategy();
+  const momText = describeStrategyInPlainEnglish(base, { familyLabel: 'Pure Momentum' });
+  assert.equal(momText.familyLabel, 'Pure Momentum');
+  assert.match(momText.headline, /Every month/i);
+  assert.match(momText.headline, /about 6 months/i);
+  assert.ok(momText.steps.some((s) => s.label === 'When it trades'));
+  assert.ok(momText.steps.some((s) => s.label === 'How it picks'));
+  assert.ok(momText.costNote.includes('5 bp'));
+
+  const lowCorrPit = {
+    ...base,
+    universe: ['AAPL', 'MSFT', 'GOOGL', 'AMZN', 'JPM', 'XOM', 'UNH', 'COST', 'NVDA', 'HD', 'V', 'MA'],
+    schedule: { ...base.schedule, frequency: 'quarterly' as const },
+    portfolio: { ...base.portfolio, maxHoldings: 4, weighting: 'inverse_vol' as const },
+    ranking: { ...base.ranking, indicator: { id: 'correlation' as const, lookback: 189 }, direction: 'asc' as const },
+    pitMembership: { enabled: true, index: 'DJIA' as const },
+    risk: { ...base.risk, trailingStopPct: 12 },
+    regimeFilter: {
+      id: 'reg_group',
+      combinator: 'AND' as const,
+      conditions: [
+        {
+          id: 'reg_test',
+          enabled: true,
+          left: { id: 'close' as const, lookback: 1, symbol: 'SPY' },
+          op: '>' as const,
+          rightType: 'indicator' as const,
+          rightIndicator: { id: 'sma' as const, lookback: 200, symbol: 'SPY' },
+        },
+      ],
+    },
+  };
+  const pitText = describeStrategyInPlainEnglish(lowCorrPit, { familyLabel: 'Low-Beta Defensive' });
+  assert.match(pitText.headline, /Every quarter/i);
+  assert.match(pitText.headline, /Dow Jones 30/i);
+  assert.match(pitText.headline, /least like SPY/i);
+  assert.ok(pitText.steps.some((s) => s.label === 'Market safety check' && /SPY/.test(s.text)));
+  assert.ok(pitText.steps.some((s) => s.label === 'Exits & protection' && /12% trailing stop/.test(s.text)));
+  // Ensure no raw internal notation leaks into the headline
+  assert.ok(!/Corr\(189\)|asc\b|desc\b/.test(pitText.headline));
+});
+

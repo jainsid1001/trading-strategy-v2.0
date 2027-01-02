@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, Plus, ShieldCheck, X } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Check, Plus, ShieldCheck, X } from 'lucide-react';
 import type { TrustScoreSummary } from '../core/checks';
 import { buildRunProfile } from '../core/compare';
+import { describeStrategyInPlainEnglish } from '../core/explain';
 import { fmtCurrency, fmtPct, fmtRatio } from '../core/format';
 import type { BacktestRun } from '../core/types';
 
 interface StrategyPreviewDrawerProps {
   run: BacktestRun | null;
   accentColor?: string;
+  familyLabel?: string;
   baselineRun?: BacktestRun | null;
   trustScore?: TrustScoreSummary | null;
   isSelectedForCompare: boolean;
@@ -27,6 +29,7 @@ interface StrategyPreviewDrawerProps {
 export function StrategyPreviewDrawer({
   run,
   accentColor = 'var(--ql-accent)',
+  familyLabel,
   baselineRun = null,
   trustScore = null,
   isSelectedForCompare,
@@ -47,6 +50,10 @@ export function StrategyPreviewDrawer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [run, onClose]);
 
+  const explanation = useMemo(
+    () => (run ? describeStrategyInPlainEnglish(run.strategySnapshot, { familyLabel }) : null),
+    [run, familyLabel]
+  );
   const profile = useMemo(() => (run ? buildRunProfile(run) : []), [run]);
   const compareBase = baselineRun && run && baselineRun.id !== run.id ? baselineRun : null;
   const baselineProfile = useMemo(() => (compareBase ? buildRunProfile(compareBase) : null), [compareBase]);
@@ -187,6 +194,40 @@ export function StrategyPreviewDrawer({
             </div>
           );
         })()}
+
+        {/* Plain-English explanation of what the strategy actually does */}
+        {explanation && (
+          <section
+            aria-label="What this strategy does"
+            className="rounded-[6px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] px-3.5 py-3 space-y-2.5"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--ql-accent)]">
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                What This Strategy Does
+              </div>
+              {explanation.familyLabel && (
+                <span className="text-[10px] font-mono-id text-[var(--ql-text-muted)]">
+                  {explanation.familyLabel}
+                </span>
+              )}
+            </div>
+            <p className="text-[12.5px] leading-relaxed text-[var(--ql-text)]">
+              {explanation.headline}
+            </p>
+            <div className="space-y-1.5 pt-2 border-t border-[var(--ql-border-subtle)]">
+              {explanation.steps.map((step) => (
+                <div key={step.label} className="text-[11.5px] leading-snug">
+                  <span className="font-semibold text-[var(--ql-text-secondary)]">{step.label}: </span>
+                  <span className="text-[var(--ql-text-muted)]">{step.text}</span>
+                </div>
+              ))}
+            </div>
+            <div className="text-[10.5px] text-[var(--ql-text-muted)] pt-1.5 border-t border-[var(--ql-border-subtle)]">
+              {explanation.costNote}
+            </div>
+          </section>
+        )}
 
         {/* Diff toggle vs baseline */}
         {compareBase && (

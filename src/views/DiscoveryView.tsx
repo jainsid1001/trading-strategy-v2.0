@@ -2218,6 +2218,7 @@ export function DiscoveryView() {
       <StrategyPreviewDrawer
         run={previewCandidate?.run ?? null}
         accentColor={previewCandidate ? ARCHETYPE_COLORS[previewCandidate.archetype] : 'var(--ql-accent)'}
+        familyLabel={previewCandidate ? DISCOVERY_ARCHETYPES[previewCandidate.archetype].label : undefined}
         baselineRun={activeRun}
         trustScore={previewCandidate?.trustScore ?? null}
         isSelectedForCompare={Boolean(previewCandidate?.run && compareRunIds.includes(previewCandidate.run.id))}

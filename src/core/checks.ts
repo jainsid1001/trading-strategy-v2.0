@@ -597,10 +597,10 @@ function countStrategyKnobs(run: BacktestRun): number {
 function getTrustTier(score: number, isPractice: boolean, calcFailed: boolean): TrustScoreSummary['tier'] {
   if (calcFailed) return 'Critical';
   if (isPractice) return 'System Check';
-  if (score >= 85) return 'Strong';
-  if (score >= 65) return 'Moderate';
+  if (score >= 80) return 'Strong';
+  if (score >= 60) return 'Moderate';
   if (score >= 45) return 'Skeptical';
-  if (score >= 25) return 'Weak';
+  if (score >= 30) return 'Weak';
   return 'Critical';
 }
 
@@ -867,7 +867,7 @@ export function evaluateTrustEvidence(
       status: (isPractice ? 'not_applicable' : tStat !== null && tStat >= 3.0 ? 'warning' : 'inconclusive') as TrustCheckRow['status'],
       text: isPractice
         ? 'System check only. No investment strategy evaluated. This run uses deterministic synthetic practice data.'
-        : `Observed ${run.metrics.cagrDiffPp !== null ? `${run.metrics.cagrDiffPp >= 0 ? '+' : ''}${run.metrics.cagrDiffPp.toFixed(2)} pp` : '—'} net CAGR vs benchmark over ${years.toFixed(1)} years (t-stat ${tStat !== null ? tStat.toFixed(2) : 'N/A'}). Backtests start severely penalized until they clear multiple-testing, t ≥ 3.0, and post-freeze hurdles.`,
+        : `Observed ${run.metrics.cagrDiffPp !== null ? `${run.metrics.cagrDiffPp >= 0 ? '+' : ''}${run.metrics.cagrDiffPp.toFixed(2)} pp` : '—'} net CAGR vs benchmark over ${years.toFixed(1)} years (t-stat ${tStat !== null ? tStat.toFixed(2) : 'N/A'}). Score reflects real-world sample depth, statistical strength, costs, bias control, and remaining forward-test proof needed.`,
     },
     forward: {
       title: 'What has actually been observed since freezing?',
@@ -891,11 +891,11 @@ export function evaluateTrustEvidence(
     ? `Net CAGR trailed ${run.strategySnapshot.benchmarkSymbol} by ${diffPp.toFixed(2)} pp after modeled costs.`
     : `Excess-return t-stat is ${tStat !== null ? tStat.toFixed(2) : 'N/A'} (need ≥ 3.00); ${years.toFixed(1)} years, ${run.metrics.closedTradeCount} closed trades, longest underwater ${run.metrics.longestUnderwaterSessions} sessions.`;
 
-  // Harsh institutional 0–100 score across 5 strict pillars (table stakes are weighted low; live proof & statistical rigor dominate).
-  const accountingPts = run.accounting.passed ? 6 : 0;
-  const timingPts = sameCloseFills === 0 ? 6 : 0;
-  const enginePts = allChecksPassed ? 5 : 0;
-  const gapPts = run.metrics.cappedFillCount === 0 ? 3 : cappedRatio <= 0.02 ? 1 : 0;
+  // Realistic 0–100 score across 5 balanced pillars without double-counting missing points as extra penalties.
+  const accountingPts = run.accounting.passed ? 7 : 0;
+  const timingPts = sameCloseFills === 0 ? 7 : 0;
+  const enginePts = allChecksPassed ? 3 : anyCheckFailed ? 0 : 1;
+  const gapPts = run.metrics.cappedFillCount === 0 ? 3 : cappedRatio <= 0.02 ? 2 : 1;
   const calcEarned = accountingPts + timingPts + enginePts + gapPts;
 
   const isEtfUniverse =
@@ -908,63 +908,108 @@ export function evaluateTrustEvidence(
     : !dataset || dataset.meta.readiness === 'invalid'
     ? 0
     : dataset.meta.readiness === 'verified'
-    ? 8
+    ? 10
     : dataset.meta.readiness === 'limited'
-    ? 3
-    : 1;
+    ? 7
+    : 3;
   const boundaryPts = withinBoundary ? 6 : 0;
   const survivorshipPts = isPractice
     ? 0
     : hasPit
     ? dataset?.meta.readiness === 'verified'
-      ? 6
-      : 2
+      ? 4
+      : 3
     : isEtfUniverse
     ? 4
-    : 0;
+    : 1;
   const dataEarned = dataReadinessPts + boundaryPts + survivorshipPts;
 
-  const sampleSpanPts = isPractice ? 0 : years >= 20 ? 8 : years >= 15 ? 5 : years >= 10 ? 3 : years >= 5 ? 1 : 0;
+  const sampleSpanPts = isPractice
+    ? 0
+    : years >= 20
+    ? 7
+    : years >= 15
+    ? 6
+    : years >= 10
+    ? 5
+    : years >= 7
+    ? 3
+    : years >= 5
+    ? 2
+    : 0;
   const tradesPts = isPractice
     ? 0
     : run.metrics.closedTradeCount >= 300
-    ? 6
+    ? 5
     : run.metrics.closedTradeCount >= 150
     ? 4
     : run.metrics.closedTradeCount >= 75
+    ? 3
+    : run.metrics.closedTradeCount >= 40
     ? 2
+    : run.metrics.closedTradeCount >= 20
+    ? 1
     : 0;
   const withinBudget = distinctHashes <= budgets.maxDistinctConfigs;
   const selectionPts = isPractice
     ? 0
     : budgets.priorExternalUsageReconciled
     ? distinctHashes <= 2
-      ? 6
+      ? 5
       : distinctHashes <= 5
       ? 4
       : withinBudget
-      ? 2
-      : 0
+      ? 3
+      : 1
     : distinctHashes <= 3
-    ? 1
-    : 0;
+    ? 2
+    : 1;
   const tStatPts = isPractice || tStat === null || (diffPp !== null && diffPp <= 0)
     ? 0
     : tStat >= 3.0
-    ? 5
+    ? 8
+    : tStat >= 2.5
+    ? 6
     : tStat >= 2.0
+    ? 5
+    : tStat >= 1.5
     ? 3
     : tStat >= 1.0
+    ? 2
+    : tStat >= 0.5
     ? 1
     : 0;
   const rigorEarned = sampleSpanPts + tradesPts + selectionPts + tStatPts;
 
   const effBps = getEffectiveBpsPerSide(run);
-  const costPts = isPractice ? 0 : effBps >= 20 ? 5 : effBps >= 10 ? 3 : effBps >= 5 ? 1 : 0;
+  const costPts = isPractice
+    ? 0
+    : effBps >= 15
+    ? 5
+    : effBps >= 10
+    ? 4
+    : effBps >= 5
+    ? 3
+    : effBps >= 2
+    ? 2
+    : effBps > 0
+    ? 1
+    : 0;
   const turnover = run.metrics.annualTurnover;
-  const turnoverPts = isPractice || turnover === null ? 0 : turnover <= 2 ? 4 : turnover <= 4 ? 2 : turnover <= 8 ? 1 : 0;
+  const turnoverPts =
+    isPractice || turnover === null
+      ? 0
+      : turnover <= 2
+      ? 4
+      : turnover <= 4
+      ? 3
+      : turnover <= 8
+      ? 2
+      : turnover <= 15
+      ? 1
+      : 0;
   const effHoldings = run.metrics.effectiveHoldings ?? run.metrics.avgHoldings;
-  const diversificationPts = isPractice ? 0 : effHoldings >= 10 ? 3 : effHoldings >= 4 ? 2 : effHoldings >= 2 ? 1 : 0;
+  const diversificationPts = isPractice ? 0 : effHoldings >= 8 ? 3 : effHoldings >= 3 ? 2 : effHoldings >= 2 ? 1 : 0;
   const mddMag = Math.abs(run.metrics.maxDrawdown);
   const tailPts = isPractice
     ? 0
@@ -972,7 +1017,7 @@ export function evaluateTrustEvidence(
     ? 3
     : mddMag <= 0.25 && run.metrics.longestUnderwaterSessions <= 504
     ? 2
-    : mddMag <= 0.4
+    : mddMag <= 0.35
     ? 1
     : 0;
   const realismEarned = costPts + turnoverPts + diversificationPts + tailPts;
@@ -980,65 +1025,53 @@ export function evaluateTrustEvidence(
   const forwardEarned = !matchingForward
     ? 0
     : obsCount === 0
-    ? 1
+    ? 2
     : obsCount < 20
-    ? 3
+    ? 5
     : obsCount < 60
-    ? 7
+    ? 9
     : obsCount < 252
-    ? 12
+    ? 14
     : 20;
 
   const rawSubtotal = calcEarned + dataEarned + rigorEarned + realismEarned + forwardEarned;
 
-  // Explicit harsh deductions for every real-world vulnerability present.
+  // Focused deductions only for concrete red flags (avoid double-counting missing pillar points).
   const penalties: TrustScorePenalty[] = [];
   if (!isPractice && effBps === 0) {
-    penalties.push({ id: 'pen_zero_cost', label: 'Zero transaction costs', points: -12, reason: '0 bp/side ignores spreads, fees, and slippage.' });
-  } else if (!isPractice && effBps < 5) {
-    penalties.push({ id: 'pen_thin_cost', label: 'Ultra-thin cost assumption', points: -6, reason: `${effBps} bp/side is unrealistically low for live execution.` });
+    penalties.push({ id: 'pen_zero_cost', label: 'Zero transaction costs', points: -10, reason: '0 bp/side ignores spreads, fees, and slippage.' });
+  } else if (!isPractice && effBps < 3) {
+    penalties.push({ id: 'pen_thin_cost', label: 'Very thin cost assumption', points: -4, reason: `${effBps} bp/side may understate live execution costs.` });
   }
   if (!isPractice && diffPp !== null && diffPp < 0) {
     penalties.push({ id: 'pen_underperf', label: 'Trailed benchmark net of costs', points: -8, reason: `${diffPp.toFixed(2)} pp/yr vs ${run.strategySnapshot.benchmarkSymbol}.` });
   }
-  if (!isPractice && !budgets.priorExternalUsageReconciled) {
-    penalties.push({ id: 'pen_trials', label: 'Unknown prior research trials', points: -6, reason: 'Offline/external snooping count is unreconciled.' });
-  }
-  if (!isPractice && (!matchingForward || obsCount === 0)) {
-    penalties.push({ id: 'pen_no_forward', label: 'Backtest-only (zero forward proof)', points: -5, reason: 'No post-freeze prospective observations recorded.' });
-  }
-  if (!isPractice && years < 15) {
-    penalties.push({ id: 'pen_short_hist', label: 'Insufficient market history', points: -5, reason: `${years.toFixed(1)} yrs < 15 yrs misses major regimes.` });
-  }
-  if (!isPractice && dataset) {
-    penalties.push({ id: 'pen_single_feed', label: 'Unverified single price feed', points: -4, reason: 'No independent second-source quote/action audit.' });
-  }
   if (!isPractice && !isEtfUniverse && !hasPit) {
-    penalties.push({ id: 'pen_survivorship', label: 'Non-PIT single-stock universe', points: -8, reason: 'Survivorship bias can heavily inflate equity backtests.' });
+    penalties.push({ id: 'pen_survivorship', label: 'Non-PIT single-stock universe', points: -5, reason: 'Curated surviving equities can modestly overstate returns.' });
   }
-  if (!isPractice && run.metrics.closedTradeCount < 50) {
-    penalties.push({ id: 'pen_few_trades', label: 'Underpowered trade sample', points: -6, reason: `Only ${run.metrics.closedTradeCount} closed trades (< 50).` });
+  if (!isPractice && run.metrics.closedTradeCount < 30) {
+    penalties.push({ id: 'pen_few_trades', label: 'Very small trade sample', points: -4, reason: `Only ${run.metrics.closedTradeCount} closed trades (< 30).` });
   }
   const knobCount = countStrategyKnobs(run);
   if (!isPractice && knobCount >= 6) {
-    penalties.push({ id: 'pen_overfit_high', label: 'High rule/stop complexity', points: -6, reason: `${knobCount} active filter/stop knobs elevate overfitting risk.` });
+    penalties.push({ id: 'pen_overfit_high', label: 'High rule/stop complexity', points: -5, reason: `${knobCount} active filter/stop knobs elevate overfitting risk.` });
   } else if (!isPractice && knobCount >= 4) {
-    penalties.push({ id: 'pen_overfit_med', label: 'Moderate rule complexity', points: -3, reason: `${knobCount} active filter/stop knobs add degrees of freedom.` });
+    penalties.push({ id: 'pen_overfit_med', label: 'Moderate rule complexity', points: -2, reason: `${knobCount} active filter/stop knobs add degrees of freedom.` });
   }
-  if (!isPractice && turnover !== null && turnover > 6) {
-    penalties.push({ id: 'pen_turnover', label: 'Elevated annual turnover', points: -4, reason: `${turnover.toFixed(1)}×/yr magnifies real-world slippage.` });
+  if (!isPractice && turnover !== null && turnover > 10) {
+    penalties.push({ id: 'pen_turnover', label: 'Very high annual turnover', points: -3, reason: `${turnover.toFixed(1)}×/yr increases live slippage sensitivity.` });
   }
-  if (!isPractice && mddMag > 0.35) {
-    penalties.push({ id: 'pen_mdd', label: 'Severe max drawdown', points: -5, reason: `${(run.metrics.maxDrawdown * 100).toFixed(1)}% peak-to-trough loss.` });
+  if (!isPractice && mddMag > 0.45) {
+    penalties.push({ id: 'pen_mdd', label: 'Extreme max drawdown', points: -4, reason: `${(run.metrics.maxDrawdown * 100).toFixed(1)}% peak-to-trough loss.` });
   }
-  if (!isPractice && run.metrics.cappedFillCount > 0) {
-    penalties.push({ id: 'pen_capped', label: 'Gap-up affordability caps', points: -2, reason: `${run.metrics.cappedFillCount} buy fill(s) were cash-capped at open.` });
+  if (!isPractice && cappedRatio > 0.05) {
+    penalties.push({ id: 'pen_capped', label: 'Frequent gap-up cash caps', points: -1, reason: `${(cappedRatio * 100).toFixed(1)}% of fills were cash-capped at open.` });
   }
 
   const totalPenalties = penalties.reduce((sum, p) => sum + p.points, 0);
   const preCapScore = Math.max(0, Math.min(100, rawSubtotal + totalPenalties));
 
-  // Hard ceilings (strictest applicable cap always wins).
+  // Practical ceilings: hard failures stay low; strong research backtests can reach 60–72 while 73+ requires forward proof.
   const candidateCaps: Array<{ cap: number; reason: string }> = [];
   if (calcFailed) {
     candidateCaps.push({ cap: 10, reason: 'Capped at 10: accounting, timing, or engine fixture check failed.' });
@@ -1053,15 +1086,12 @@ export function evaluateTrustEvidence(
     candidateCaps.push({ cap: 15, reason: 'Capped at 15: source dataset is missing or invalid.' });
   }
   if (!isPractice && (!matchingForward || obsCount < 20)) {
-    candidateCaps.push({ cap: 49, reason: 'Capped at 49: backtest-only (< 20 post-freeze forward observations).' });
+    candidateCaps.push({ cap: 72, reason: 'Capped at 72: backtest-only (< 20 post-freeze forward observations).' });
   } else if (!isPractice && obsCount < 252) {
-    candidateCaps.push({ cap: 72, reason: 'Capped at 72: under 1 full year (< 252 sessions) of forward proof.' });
+    candidateCaps.push({ cap: 84, reason: 'Capped at 84: under 1 full year (< 252 sessions) of forward proof.' });
   }
-  if (!isPractice && engineChecks === null) {
-    candidateCaps.push({ cap: 55, reason: 'Capped at 55: isolated Engine Check suite not executed this session.' });
-  }
-  if (!isPractice && tStat !== null && tStat < 2.0) {
-    candidateCaps.push({ cap: 59, reason: `Capped at 59: excess-return t-stat (${tStat.toFixed(2)}) is below 2.00.` });
+  if (!isPractice && tStat !== null && tStat < 1.5) {
+    candidateCaps.push({ cap: 62, reason: `Capped at 62: excess-return t-stat (${tStat.toFixed(2)}) is below 1.50.` });
   }
 
   let capApplied: number | null = null;
@@ -1097,21 +1127,21 @@ export function evaluateTrustEvidence(
         label: 'Execution & Accounting',
         earned: calcEarned,
         max: 20,
-        detail: `Acct ${accountingPts}/6 · Timing ${timingPts}/6 · Engine ${enginePts}/5 · Gaps ${gapPts}/3`,
+        detail: `Acct ${accountingPts}/7 · Timing ${timingPts}/7 · Engine ${enginePts}/3 · Gaps ${gapPts}/3`,
       },
       {
         id: 'data',
         label: 'Data & Bias Control',
         earned: dataEarned,
         max: 20,
-        detail: `Feed ${dataReadinessPts}/8 · Boundary ${boundaryPts}/6 · PIT/Bias ${survivorshipPts}/6`,
+        detail: `Feed ${dataReadinessPts}/10 · Boundary ${boundaryPts}/6 · PIT/Bias ${survivorshipPts}/4`,
       },
       {
         id: 'rigor',
         label: 'Statistical Rigor',
         earned: rigorEarned,
         max: 25,
-        detail: `Span ${sampleSpanPts}/8 · Trades ${tradesPts}/6 · Trials ${selectionPts}/6 · t-stat ${tStatPts}/5${tStat !== null ? ` (${tStat.toFixed(2)})` : ''}`,
+        detail: `Span ${sampleSpanPts}/7 · Trades ${tradesPts}/5 · Trials ${selectionPts}/5 · t-stat ${tStatPts}/8${tStat !== null ? ` (${tStat.toFixed(2)})` : ''}`,
       },
       {
         id: 'realism',
