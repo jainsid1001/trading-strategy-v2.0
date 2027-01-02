@@ -10,6 +10,7 @@ import { runAllEngineChecks } from '../core/checks';
 import { makeId } from '../core/rng';
 import { loadPitMembership } from '../core/membership';
 import { loadRealMarketDataset, REAL_MARKET_DATASET_ID } from '../core/realMarketData';
+import { CUSTOM_STOCKS_DATASET_PREFIX } from '../core/stockUniverses';
 import { generatePracticeDataset } from '../core/synthetic';
 import {
   createOriginalPlaceholderStrategy,
@@ -117,7 +118,11 @@ interface AppContextValue {
   runGridJob: (run: BacktestRun, holdings: number[], lookbacks: number[]) => Promise<GridSearchCell[] | null>;
   runMonteCarloJob: (run: BacktestRun, config: MonteCarloConfig) => Promise<MonteCarloResult | null>;
   discoveryResult: DiscoveryResult | null;
-  runDiscoveryJob: (config: DiscoveryConfig) => Promise<DiscoveryResult | null>;
+  registerDatasetInMemory: (ds: Dataset) => void;
+  runDiscoveryJob: (
+    config: DiscoveryConfig,
+    overrides?: { dataset?: Dataset; strategyOverride?: StrategyDefinition }
+  ) => Promise<DiscoveryResult | null>;
   hydrateDiscoveredCandidate: (candidate: DiscoveryCandidate) => Promise<DiscoveryCandidate>;
   saveDiscoveredCandidate: (
     candidate: DiscoveryCandidate,
@@ -956,19 +961,30 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [dispatchWorker]
   );
 
+  const registerDatasetInMemory = useCallback((ds: Dataset) => {
+    setDatasets((prev) => {
+      if (prev.some((d) => d.meta.id === ds.meta.id && d.meta.fingerprint === ds.meta.fingerprint)) return prev;
+      return [ds, ...prev.filter((d) => d.meta.id !== ds.meta.id)];
+    });
+  }, []);
+
   const runDiscoveryJob = useCallback(
-    async (config: DiscoveryConfig) => {
+    async (
+      config: DiscoveryConfig,
+      overrides?: { dataset?: Dataset; strategyOverride?: StrategyDefinition }
+    ) => {
       setRunError(null);
-      const baseStrat = draftStrategy ?? activeStrategy;
+      const baseStrat = overrides?.strategyOverride ?? draftStrategy ?? activeStrategy;
       if (!baseStrat || baseStrat.universe.length === 0) {
-        showToast('Select a strategy with a valid universe before running discovery.', 'error');
+        showToast('Select a strategy or stock universe with at least 1 ticker before running discovery.', 'error');
         return null;
       }
-      const ds = activeDataset ?? datasets.find((d) => d.meta.workspace === baseStrat.workspace) ?? null;
+      const ds = overrides?.dataset ?? activeDataset ?? datasets.find((d) => d.meta.workspace === baseStrat.workspace) ?? null;
       if (!ds) {
         showToast('No market dataset is currently loaded for this workspace.', 'error');
         return null;
       }
+      registerDatasetInMemory(ds);
       const pitData = baseStrat.pitMembership?.enabled ? await loadPitMembership() : undefined;
       const { runDiscoverySimulation } = await import('../core/discovery');
       try {
@@ -997,7 +1013,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (result) {
           setDiscoveryResult(result);
           showToast(
-            `Evaluated ${result.candidates.length} strategies in ${(result.elapsedMs / 1000).toFixed(1)}s.`,
+            `Evaluated ${result.candidates.length} strategies on ${ds.meta.name} in ${(result.elapsedMs / 1000).toFixed(1)}s.`,
             'success'
           );
         }
@@ -1014,6 +1030,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       activeStrategy,
       activeDataset,
       datasets,
+      registerDatasetInMemory,
       dispatchWorker,
       engineChecks,
       ledger,
@@ -1053,7 +1070,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         (Object.keys(nextChampions) as Array<keyof typeof nextChampions>).forEach((k) => {
           if (nextChampions[k]?.id === hydrated.id) nextChampions[k] = hydrated;
         });
-        return { ...prev, candidates: nextCandidates, champions: nextChampions };
+        const nextPodiums = { ...prev.podiums };
+        (Object.keys(nextPodiums) as Array<keyof typeof nextPodiums>).forEach((k) => {
+          const list = nextPodiums[k];
+          if (list && list.some((item) => item.id === hydrated.id)) {
+            nextPodiums[k] = list.map((item) => (item.id === hydrated.id ? hydrated : item));
+          }
+        });
+        return { ...prev, candidates: nextCandidates, champions: nextChampions, podiums: nextPodiums };
       });
       return hydrated;
     },
@@ -1101,17 +1125,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (prev.includes(run.id)) return prev;
         return [run.id, ...prev.filter((id) => id !== run.id)].slice(0, 4);
       });
+      const targetDsId = run.provenance.datasetId;
+      const targetDs = datasets.find((d) => d.meta.id === targetDsId) ?? null;
+      if (targetDs && targetDs.meta.id.startsWith(CUSTOM_STOCKS_DATASET_PREFIX)) {
+        await db.putDataset(targetDs).catch(() => {});
+      }
       if (navigateTo === 'builder') {
+        if (targetDsId) setActiveDatasetId(targetDsId);
         setActiveStrategyId(strat.id);
         setDraftStrategy(strat);
         setEnglishDraftState(strat.englishText);
         setActiveRunId(run.id);
         setRoute('builder');
       } else if (navigateTo === 'trust') {
+        if (targetDsId) setActiveDatasetId(targetDsId);
         setActiveStrategyId(strat.id);
         setActiveRunId(run.id);
         setRoute('trust');
       } else if (navigateTo === 'overview') {
+        if (targetDsId) setActiveDatasetId(targetDsId);
         setActiveStrategyId(strat.id);
         setActiveRunId(run.id);
         setRoute('overview');
@@ -1122,7 +1154,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         showToast(`Saved "${run.name}" and added to comparison.`, 'success');
       }
     },
-    [hydrateDiscoveredCandidate, strategies, runs, addLedgerEntry, setRoute, showToast]
+    [hydrateDiscoveredCandidate, strategies, runs, datasets, addLedgerEntry, setActiveDatasetId, setRoute, showToast]
   );
 
   const selectRun = useCallback((id: string) => {
@@ -1270,6 +1302,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     runGridJob,
     runMonteCarloJob,
     discoveryResult,
+    registerDatasetInMemory,
     runDiscoveryJob,
     hydrateDiscoveredCandidate,
     saveDiscoveredCandidate,

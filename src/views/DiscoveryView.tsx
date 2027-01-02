@@ -1,12 +1,17 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
 import {
   Activity,
   ArrowUpRight,
+  Building2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Compass,
+  Download,
   Flame,
+  Loader2,
   Play,
   RefreshCw,
   Repeat,
@@ -22,6 +27,7 @@ import {
 import { EChartBox, buildCrosshairConfig, readChartTheme } from '../components/EChartBox';
 import { StrategyPreviewDrawer } from '../components/StrategyPreviewDrawer';
 import { escapeTooltipHtml } from '../core/compare';
+import { HISTORICAL_POOL_END, HISTORICAL_POOL_START } from '../core/constants';
 import {
   ALL_DISCOVERY_ARCHETYPES,
   DISCOVERY_ARCHETYPES,
@@ -38,8 +44,18 @@ import {
   type DiscoverySortKey,
 } from '../core/discovery';
 import { fmtPct, fmtPp, fmtRatio } from '../core/format';
-import type { ScheduleFrequency, WeightingMethod } from '../core/types';
+import { loadDjiaStockDataset, loadPitMembership } from '../core/membership';
+import {
+  buildCustomStockDataset,
+  fetchCustomTickersBatch,
+  loadUsStocksDataset,
+  resolveStockBasketSymbols,
+  STOCK_BASKETS,
+} from '../core/stockUniverses';
+import type { Dataset, ScheduleFrequency, StrategyDefinition, WeightingMethod } from '../core/types';
 import { useApp } from '../store/AppContext';
+
+type DiscoveryUniverseMode = 'us_stocks' | 'djia_pit' | 'custom_tickers' | 'etfs';
 
 const ARCHETYPE_COLORS: Record<DiscoveryArchetype, string> = {
   momentum: '#C79246',
@@ -176,25 +192,117 @@ function fmtMcPct(pct: number | null, digits = 0): string {
   return `${pct.toFixed(digits)}%`;
 }
 
+function rankLabel(rank: number): string {
+  if (rank === 0) return '1st';
+  if (rank === 1) return '2nd';
+  return '3rd';
+}
+
+function rankAccentColor(rank: number): string {
+  if (rank === 0) return 'var(--ql-accent)';
+  if (rank === 1) return 'var(--ql-text-secondary)';
+  return 'var(--ql-text-muted)';
+}
+
 export function DiscoveryView() {
   const {
     activeStrategy,
     draftStrategy,
     activeDataset,
+    datasets,
     activeRun,
     activeJob,
     cancelActiveJob,
     compareRunIds,
     discoveryResult,
+    registerDatasetInMemory,
     runDiscoveryJob,
     hydrateDiscoveredCandidate,
     saveDiscoveredCandidate,
     resolvedTheme,
+    showToast,
   } = useApp();
 
   const baseStrategy = draftStrategy ?? activeStrategy;
   const baseBps = baseStrategy?.execution.allInBpsPerSide ?? 5;
-  const maxUniverseK = Math.max(1, Math.min(12, baseStrategy?.universe.length ?? 7));
+
+  // Step 0: Market data & individual-stock universe selection
+  const [universeMode, setUniverseMode] = useState<DiscoveryUniverseMode>('us_stocks');
+  const [usStocksDs, setUsStocksDs] = useState<Dataset | null>(null);
+  const [djiaDs, setDjiaDs] = useState<Dataset | null>(null);
+  const [customDs, setCustomDs] = useState<Dataset | null>(null);
+  const [customSymbols, setCustomSymbols] = useState<string[]>([]);
+  const [customMissing, setCustomMissing] = useState<string[]>([]);
+  const [customInput, setCustomInput] = useState<string>(
+    'AAPL, MSFT, NVDA, AMZN, GOOGL, JPM, LLY, UNH, XOM, COST, HD, V, MA, AVGO'
+  );
+  const [loadingUniverse, setLoadingUniverse] = useState<boolean>(false);
+  const [universeError, setUniverseError] = useState<string | null>(null);
+  const [stockBasketId, setStockBasketId] = useState<string>('all');
+  const [showTickerList, setShowTickerList] = useState<boolean>(false);
+
+  // Lazily load the real 120-stock US Large-Cap dataset on mount so Discovery defaults to real individual stocks
+  useEffect(() => {
+    let cancelled = false;
+    if (universeMode === 'us_stocks' && !usStocksDs) {
+      setLoadingUniverse(true);
+      setUniverseError(null);
+      loadUsStocksDataset()
+        .then((ds) => {
+          if (cancelled) return;
+          setUsStocksDs(ds);
+          registerDatasetInMemory(ds);
+        })
+        .catch((err) => {
+          if (!cancelled) setUniverseError(err instanceof Error ? err.message : 'Could not load US stock dataset.');
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingUniverse(false);
+        });
+    } else if (universeMode === 'djia_pit' && !djiaDs) {
+      setLoadingUniverse(true);
+      setUniverseError(null);
+      Promise.all([loadDjiaStockDataset(), loadPitMembership()])
+        .then(([{ dataset }]) => {
+          if (cancelled) return;
+          setDjiaDs(dataset);
+          registerDatasetInMemory(dataset);
+        })
+        .catch((err) => {
+          if (!cancelled) setUniverseError(err instanceof Error ? err.message : 'Could not load DJIA PIT stock dataset.');
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingUniverse(false);
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [universeMode, usStocksDs, djiaDs, registerDatasetInMemory]);
+
+  // Resolve active dataset & symbol universe for Discovery
+  const selectedDataset = useMemo<Dataset | null>(() => {
+    if (universeMode === 'us_stocks') return usStocksDs;
+    if (universeMode === 'djia_pit') return djiaDs;
+    if (universeMode === 'custom_tickers') return customDs;
+    return activeDataset;
+  }, [universeMode, usStocksDs, djiaDs, customDs, activeDataset]);
+
+  const selectedSymbols = useMemo<string[]>(() => {
+    if (universeMode === 'us_stocks' && usStocksDs) {
+      return resolveStockBasketSymbols(usStocksDs, stockBasketId);
+    }
+    if (universeMode === 'djia_pit' && djiaDs) {
+      return Object.values(djiaDs.instruments)
+        .filter((i) => i.assetClass === 'equity' && i.tradable && i.bars.length > 0 && !i.sector?.includes('Alias'))
+        .map((i) => i.symbol)
+        .sort();
+    }
+    if (universeMode === 'custom_tickers') return customSymbols;
+    return baseStrategy?.universe ?? [];
+  }, [universeMode, usStocksDs, stockBasketId, djiaDs, customSymbols, baseStrategy]);
+
+  const maxUniverseK = Math.max(1, Math.min(12, selectedSymbols.length || baseStrategy?.universe.length || 7));
 
   // Pre-run search configuration
   const [candidateCount, setCandidateCount] = useState<number>(1000);
@@ -208,7 +316,7 @@ export function DiscoveryView() {
   ]);
   const [horizons, setHorizons] = useState<DiscoveryHorizon[]>(['short', 'medium', 'long']);
   const [minHoldings, setMinHoldings] = useState<number>(1);
-  const [maxHoldings, setMaxHoldings] = useState<number>(Math.min(6, maxUniverseK));
+  const [maxHoldings, setMaxHoldings] = useState<number>(6);
   const [weightings, setWeightings] = useState<WeightingMethod[]>(['equal', 'inverse_vol', 'rank', 'momentum']);
   const [riskMode, setRiskMode] = useState<DiscoveryRiskMode>('auto');
   const [fallbackMode, setFallbackMode] = useState<DiscoveryFallbackMode>('auto');
@@ -227,6 +335,7 @@ export function DiscoveryView() {
   const [pageSize, setPageSize] = useState<number>(50);
   const [page, setPage] = useState<number>(0);
   const [xAxisMode, setXAxisMode] = useState<'drawdown' | 'volatility' | 'turnover'>('drawdown');
+  const [podiumIndex, setPodiumIndex] = useState<Partial<Record<DiscoveryObjective, number>>>({});
   const [previewId, setPreviewId] = useState<string | null>(null);
   const [hydratingPreview, setHydratingPreview] = useState<boolean>(false);
 
@@ -282,25 +391,155 @@ export function DiscoveryView() {
     });
   };
 
+  const handleFetchCustomTickers = async () => {
+    const tokens = customInput
+      .split(/[\s,;]+/)
+      .map((s) => s.trim().toUpperCase())
+      .filter(Boolean);
+    if (tokens.length === 0) {
+      setUniverseError('Enter at least one ticker symbol (e.g., AAPL, MSFT, NVDA).');
+      return;
+    }
+    setLoadingUniverse(true);
+    setUniverseError(null);
+    setCustomMissing([]);
+    try {
+      const fetched = await fetchCustomTickersBatch(tokens, HISTORICAL_POOL_START, HISTORICAL_POOL_END);
+      if (fetched.loadedCount === 0) {
+        setUniverseError(
+          `None of those tickers returned data in ${HISTORICAL_POOL_START}–${HISTORICAL_POOL_END}. ${
+            fetched.missing[0]?.reason ?? ''
+          }`
+        );
+        return;
+      }
+      const refDs: Dataset[] = [...datasets];
+      if (usStocksDs) refDs.push(usStocksDs);
+      if (djiaDs) refDs.push(djiaDs);
+      const { dataset, symbols } = buildCustomStockDataset(fetched, refDs);
+      setCustomDs(dataset);
+      setCustomSymbols(symbols);
+      setCustomMissing(fetched.missing.map((m) => m.symbol));
+      registerDatasetInMemory(dataset);
+      showToast(
+        `Loaded ${symbols.length} real stock ticker${symbols.length === 1 ? '' : 's'} from Yahoo Finance (1995–2016).`,
+        'success'
+      );
+    } catch (err) {
+      setUniverseError(err instanceof Error ? err.message : 'Failed to fetch tickers from Yahoo Finance.');
+    } finally {
+      setLoadingUniverse(false);
+    }
+  };
+
   const handleRun = async () => {
+    if (!baseStrategy) return;
     setPreviewId(null);
+    setPodiumIndex({});
     setPage(0);
+
+    let targetDs = selectedDataset;
+    let targetSymbols = selectedSymbols;
+
+    if (universeMode === 'us_stocks' && !targetDs) {
+      setLoadingUniverse(true);
+      try {
+        const loaded = await loadUsStocksDataset();
+        setUsStocksDs(loaded);
+        registerDatasetInMemory(loaded);
+        targetDs = loaded;
+        targetSymbols = resolveStockBasketSymbols(loaded, stockBasketId);
+      } catch (err) {
+        setUniverseError(err instanceof Error ? err.message : 'Could not load US stock dataset.');
+        setLoadingUniverse(false);
+        return;
+      } finally {
+        setLoadingUniverse(false);
+      }
+    } else if (universeMode === 'djia_pit' && !targetDs) {
+      setLoadingUniverse(true);
+      try {
+        const { dataset } = await loadDjiaStockDataset();
+        setDjiaDs(dataset);
+        registerDatasetInMemory(dataset);
+        targetDs = dataset;
+        targetSymbols = Object.values(dataset.instruments)
+          .filter((i) => i.assetClass === 'equity' && i.tradable && i.bars.length > 0 && !i.sector?.includes('Alias'))
+          .map((i) => i.symbol)
+          .sort();
+      } catch (err) {
+        setUniverseError(err instanceof Error ? err.message : 'Could not load DJIA PIT stock dataset.');
+        setLoadingUniverse(false);
+        return;
+      } finally {
+        setLoadingUniverse(false);
+      }
+    }
+
+    if (!targetDs || targetSymbols.length === 0) {
+      showToast('Load a stock universe or switch to ETFs before running simulations.', 'error');
+      return;
+    }
+
+    const effectiveMaxK = Math.max(1, Math.min(maxHoldings, targetSymbols.length));
+    const effectiveMinK = Math.max(1, Math.min(minHoldings, effectiveMaxK));
+    const benchSym = targetDs.instruments['SPY'] ? 'SPY' : baseStrategy.benchmarkSymbol;
+    const defSym = targetDs.instruments['SHY']
+      ? 'SHY'
+      : baseStrategy.defensiveSymbol && targetDs.instruments[baseStrategy.defensiveSymbol]
+      ? baseStrategy.defensiveSymbol
+      : 'CASH';
+
+    const stratOverride: StrategyDefinition =
+      universeMode === 'etfs'
+        ? baseStrategy
+        : {
+            ...baseStrategy,
+            id: `disc_base_${universeMode}`,
+            name:
+              universeMode === 'djia_pit'
+                ? 'Dow Jones 30 PIT Stocks'
+                : universeMode === 'custom_tickers'
+                ? `Custom Stocks (${targetSymbols.length})`
+                : `US Stocks · ${STOCK_BASKETS.find((b) => b.id === stockBasketId)?.label ?? 'All'}`,
+            universe: targetSymbols,
+            benchmarkSymbol: benchSym,
+            defensiveSymbol: defSym,
+            pitMembership:
+              universeMode === 'djia_pit' ? { enabled: true, index: 'DJIA' } : undefined,
+            dateRange: {
+              start:
+                targetDs.meta.startDate > '2005-01-03' && universeMode === 'custom_tickers'
+                  ? targetDs.meta.startDate
+                  : universeMode === 'djia_pit'
+                  ? '1995-01-03'
+                  : baseStrategy.dateRange.start || '2005-01-03',
+              end: targetDs.meta.endDate || HISTORICAL_POOL_END,
+            },
+          };
+
     const costOverride = costMode === 'baseline' ? null : Number(costMode);
-    await runDiscoveryJob({
-      candidateCount,
-      seed,
-      costBpsOverride: costOverride,
-      includeArchetypes: enabledArchetypes,
-      frequencies,
-      horizons,
-      minHoldings,
-      maxHoldings: Math.max(minHoldings, maxHoldings),
-      weightings,
-      riskMode,
-      fallbackMode,
-      regimeGateMode,
-      mcPaths,
-    });
+    await runDiscoveryJob(
+      {
+        candidateCount,
+        seed,
+        costBpsOverride: costOverride,
+        includeArchetypes: enabledArchetypes,
+        frequencies,
+        horizons,
+        minHoldings: effectiveMinK,
+        maxHoldings: effectiveMaxK,
+        weightings,
+        riskMode,
+        fallbackMode,
+        regimeGateMode,
+        mcPaths,
+      },
+      {
+        dataset: targetDs,
+        strategyOverride: stratOverride,
+      }
+    );
   };
 
   const openPreview = async (cand: DiscoveryCandidate) => {
@@ -544,7 +783,7 @@ export function DiscoveryView() {
             <button
               type="button"
               onClick={handleRun}
-              disabled={!activeDataset || !baseStrategy || baseStrategy.universe.length === 0}
+              disabled={loadingUniverse || !baseStrategy || (universeMode === 'custom_tickers' && customSymbols.length === 0) || (universeMode === 'etfs' && (!activeDataset || baseStrategy.universe.length === 0))}
               className="ql-btn ql-btn-primary ql-btn-sm"
             >
               <Play className="w-3.5 h-3.5" />
@@ -556,6 +795,170 @@ export function DiscoveryView() {
 
       {/* Controls panel */}
       <div className="ql-surface rounded-[8px] p-4 space-y-4">
+        {/* Step 0: Market Data & Individual Stock Universe */}
+        <div className="space-y-2.5 pb-3 border-b border-[var(--ql-border-subtle)]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--ql-text-muted)]">
+              <Building2 className="w-3.5 h-3.5 text-[var(--ql-accent)]" />
+              0. Market Data &amp; Universe
+            </span>
+            <span className="text-[11px] font-mono-id text-[var(--ql-text-secondary)] tabular-nums">
+              {loadingUniverse ? (
+                <span className="inline-flex items-center gap-1.5 text-[var(--ql-accent)]">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  Loading real Yahoo Finance data…
+                </span>
+              ) : selectedDataset ? (
+                <>
+                  {selectedSymbols.length} {universeMode === 'etfs' ? 'ETFs' : 'stocks'} vs{' '}
+                  {selectedDataset.instruments['SPY'] ? 'SPY' : baseStrategy?.benchmarkSymbol} ·{' '}
+                  {selectedDataset.meta.startDate.slice(0, 4)}–{selectedDataset.meta.endDate.slice(0, 4)}
+                  {universeMode === 'djia_pit' ? ' · PIT DJIA' : ''}
+                </>
+              ) : (
+                'Choose a universe below'
+              )}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {([
+              { id: 'us_stocks', label: 'US Individual Stocks', hint: '120 real tickers' },
+              { id: 'djia_pit', label: 'Dow Jones 30 (PIT)', hint: '1995–2016' },
+              { id: 'custom_tickers', label: 'Custom Tickers', hint: 'Live fetch' },
+              { id: 'etfs', label: 'Multi-Asset ETFs', hint: `${baseStrategy?.universe.length ?? 7} ETFs` },
+            ] as Array<{ id: DiscoveryUniverseMode; label: string; hint: string }>).map((opt) => {
+              const active = universeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setUniverseMode(opt.id);
+                    setUniverseError(null);
+                  }}
+                  aria-pressed={active}
+                  className={`px-3 py-1.5 rounded-[6px] text-[12px] border transition-colors inline-flex items-center gap-1.5 ${
+                    active
+                      ? 'bg-[var(--ql-accent-soft)] border-[var(--ql-accent)] text-[var(--ql-accent)] font-medium'
+                      : 'bg-[var(--ql-canvas)] border-[var(--ql-border-subtle)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-border)]'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className="text-[10px] font-mono-id opacity-75">{opt.hint}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          {universeMode === 'us_stocks' && (
+            <div className="space-y-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {STOCK_BASKETS.map((b) => {
+                  const active = stockBasketId === b.id;
+                  const count = usStocksDs ? resolveStockBasketSymbols(usStocksDs, b.id).length : null;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      title={b.description}
+                      onClick={() => setStockBasketId(b.id)}
+                      className={`px-2 py-1 rounded-[4px] text-[11px] border transition-colors ${
+                        active
+                          ? 'bg-[var(--ql-raised)] border-[var(--ql-border)] text-[var(--ql-text)] font-medium'
+                          : 'bg-transparent border-[var(--ql-border-subtle)] text-[var(--ql-text-muted)] hover:text-[var(--ql-text)]'
+                      }`}
+                    >
+                      {b.label}
+                      {count !== null && <span className="ml-1 font-mono-id text-[10px] opacity-70">{count}</span>}
+                    </button>
+                  );
+                })}
+                {selectedSymbols.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowTickerList((v) => !v)}
+                    className="ml-auto text-[11px] text-[var(--ql-text-muted)] hover:text-[var(--ql-text)] underline-offset-2 hover:underline"
+                  >
+                    {showTickerList ? 'Hide tickers' : `View ${selectedSymbols.length} tickers`}
+                  </button>
+                )}
+              </div>
+              {showTickerList && selectedSymbols.length > 0 && (
+                <div className="rounded-[5px] border border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)] px-2.5 py-2 text-[10.5px] font-mono-id text-[var(--ql-text-secondary)] leading-relaxed">
+                  {selectedSymbols.join(', ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {universeMode === 'djia_pit' && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ql-text-secondary)]">
+              <span>
+                Real Yahoo Finance daily data for historical Dow Jones components (1995–2016) with point-in-time index membership gating.
+              </span>
+              {selectedSymbols.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowTickerList((v) => !v)}
+                  className="text-[11px] text-[var(--ql-text-muted)] hover:text-[var(--ql-text)] underline-offset-2 hover:underline shrink-0"
+                >
+                  {showTickerList ? 'Hide tickers' : `View ${selectedSymbols.length} tickers`}
+                </button>
+              )}
+              {showTickerList && selectedSymbols.length > 0 && (
+                <div className="w-full rounded-[5px] border border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)] px-2.5 py-2 text-[10.5px] font-mono-id text-[var(--ql-text-secondary)] leading-relaxed">
+                  {selectedSymbols.join(', ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {universeMode === 'custom_tickers' && (
+            <div className="space-y-1.5">
+              <div className="flex flex-col sm:flex-row gap-2">
+                <input
+                  type="text"
+                  aria-label="Custom stock ticker symbols"
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleFetchCustomTickers();
+                  }}
+                  placeholder="AAPL, MSFT, NVDA, AMZN, GOOGL, JPM, LLY, XOM, COST..."
+                  className="flex-1 rounded-[6px] px-2.5 py-1.5 text-[12px] font-mono-id bg-[var(--ql-raised)] border border-[var(--ql-border)] text-[var(--ql-text)]"
+                />
+                <button
+                  type="button"
+                  onClick={handleFetchCustomTickers}
+                  disabled={loadingUniverse}
+                  className="ql-btn ql-btn-sm shrink-0"
+                >
+                  {loadingUniverse ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+                  Fetch Real Data
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-[var(--ql-text-muted)]">
+                <span>
+                  Fetches real split-adjusted daily bars, dividends &amp; splits from Yahoo Finance ({HISTORICAL_POOL_START} → {HISTORICAL_POOL_END}). SPY &amp; SHY attached automatically.
+                </span>
+                {customSymbols.length > 0 && (
+                  <span className="font-mono-id text-[var(--ql-positive)]">
+                    Loaded: {customSymbols.join(', ')}
+                    {customMissing.length > 0 ? ` · Missing: ${customMissing.join(', ')}` : ''}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {universeError && (
+            <div className="rounded-[5px] border border-[var(--ql-negative)]/40 bg-[var(--ql-negative)]/10 px-2.5 py-1.5 text-[11px] text-[var(--ql-negative)]">
+              {universeError}
+            </div>
+          )}
+        </div>
+
         {/* Top bar: Count, Cost, Seed, Universe */}
         <div className="flex flex-wrap items-end gap-4">
           <div>
@@ -636,15 +1039,17 @@ export function DiscoveryView() {
 
           <div className="ml-auto text-right text-[11px] text-[var(--ql-text-muted)] leading-snug">
             <div>
-              Universe:{' '}
+              Active pool:{' '}
               <span className="font-mono-id text-[var(--ql-text-secondary)]">
-                {baseStrategy ? `${baseStrategy.universe.length} assets vs ${baseStrategy.benchmarkSymbol}` : 'None'}
+                {selectedSymbols.length} {universeMode === 'etfs' ? 'ETFs' : 'stocks'} vs{' '}
+                {selectedDataset?.instruments['SPY'] ? 'SPY' : baseStrategy?.benchmarkSymbol ?? 'SPY'}
               </span>
             </div>
-            {activeDataset && (
+            {selectedDataset && (
               <div className="font-mono-id text-[var(--ql-text-secondary)]">
-                {baseStrategy?.dateRange.start.slice(0, 4)}–{baseStrategy?.dateRange.end.slice(0, 4)}
-                {baseStrategy?.pitMembership?.enabled ? ` · PIT ${baseStrategy.pitMembership.index}` : ''}
+                {universeMode === 'djia_pit'
+                  ? '1995–2016 · PIT DJIA'
+                  : `${baseStrategy?.dateRange.start.slice(0, 4) ?? selectedDataset.meta.startDate.slice(0, 4)}–${selectedDataset.meta.endDate.slice(0, 4)}`}
               </div>
             )}
           </div>
@@ -996,15 +1401,22 @@ export function DiscoveryView() {
         )}
       </div>
 
-      {/* Multiple-testing honesty note */}
+      {/* Multiple-testing & survivorship honesty notes */}
       <div className="px-3 py-2 rounded-[6px] border border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)] text-[11.5px] text-[var(--ql-text-secondary)] flex flex-wrap items-center justify-between gap-2">
-        <span>
-          <strong className="text-[var(--ql-caution)] font-medium">Multiple-testing warning:</strong>{' '}
-          Searching {(discoveryResult?.candidates.length ?? candidateCount).toLocaleString()} strategies almost guarantees lucky winners. Demand a strong <strong className="text-[var(--ql-text)] font-medium">t-stat (≥ 3.0)</strong>, cost resilience, and high <strong className="text-[var(--ql-text)] font-medium">Trust Score</strong> before trusting any result.
+        <span className="space-x-1">
+          <strong className="text-[var(--ql-caution)] font-medium">Multiple-testing warning:</strong>
+          <span>
+            Searching {(discoveryResult?.candidates.length ?? candidateCount).toLocaleString()} strategies almost guarantees lucky winners. Demand a strong <strong className="text-[var(--ql-text)] font-medium">t-stat (≥ 3.0)</strong>, cost resilience, and high <strong className="text-[var(--ql-text)] font-medium">Trust Score</strong>.
+          </span>
+          {universeMode !== 'etfs' && (
+            <span className="text-[var(--ql-text-muted)]">
+              {' '}· <strong className="text-[var(--ql-caution)] font-medium">Survivorship note:</strong> individual stock panels exclude delisted/bankrupt firms from 1995–2016.
+            </span>
+          )}
         </span>
         {discoveryResult && (
           <span className="font-mono-id text-[11px] text-[var(--ql-text-muted)] shrink-0 tabular-nums">
-            {discoveryResult.candidates.length.toLocaleString()} sims · {(discoveryResult.elapsedMs / 1000).toFixed(1)}s · seed {discoveryResult.config.seed}
+            {discoveryResult.datasetName} · {discoveryResult.candidates.length.toLocaleString()} sims · {(discoveryResult.elapsedMs / 1000).toFixed(1)}s
           </span>
         )}
       </div>
@@ -1020,7 +1432,7 @@ export function DiscoveryView() {
               Ready to run {candidateCount.toLocaleString()} strategy simulations
             </h2>
             <p className="text-[13px] text-[var(--ql-text-secondary)]">
-              Pick a search goal or toggle any of the 12 strategy families above. Every candidate runs through our vectorized daily engine, and the top champion for each objective is verified with the full audit-grade backtester.
+              Choose an individual stock universe (120 US large-caps, Dow Jones 30 PIT, or fetch your own tickers) and toggle any of the 12 strategy families above. Every candidate runs through our vectorized daily engine and paired Monte Carlo trials.
             </p>
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 max-w-3xl mx-auto pt-1">
@@ -1036,7 +1448,7 @@ export function DiscoveryView() {
             <button
               type="button"
               onClick={handleRun}
-              disabled={!activeDataset || !baseStrategy || baseStrategy.universe.length === 0}
+              disabled={loadingUniverse || !baseStrategy || (universeMode === 'custom_tickers' && customSymbols.length === 0) || (universeMode === 'etfs' && (!activeDataset || baseStrategy.universe.length === 0))}
               className="ql-btn ql-btn-primary"
             >
               <Play className="w-4 h-4" />
@@ -1145,116 +1557,276 @@ export function DiscoveryView() {
             </div>
           </div>
 
-          {/* 8 Objective Champions */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-[14px] font-semibold text-[var(--ql-text)]">Suggested Champions by Objective</h2>
+          {/* 8 Objective Champions — stacked 1st / 2nd / 3rd place slideshow decks */}
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-[14px] font-semibold tracking-normal text-[var(--ql-text)]">
+                Suggested Champions by Objective
+              </h2>
               <span className="text-[11px] text-[var(--ql-text-muted)]">
-                Audit-verified winners across {discoveryResult.candidates.length.toLocaleString()} runs
+                1st–3rd place decks across {discoveryResult.candidates.length.toLocaleString()} runs · click tabs behind any card to browse
               </span>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-3.5">
               {OBJECTIVE_CARDS.map(({ id, label, subtitle, Icon, headline }) => {
-                const cand = discoveryResult.champions[id];
-                if (!cand) return null;
+                const rawPodium = discoveryResult.podiums?.[id];
+                const fallbackChamp = discoveryResult.champions[id];
+                const slides =
+                  rawPodium && rawPodium.length > 0
+                    ? rawPodium
+                    : fallbackChamp
+                    ? [fallbackChamp]
+                    : [];
+                if (slides.length === 0) return null;
+
+                const activeIdx = Math.min(podiumIndex[id] ?? 0, slides.length - 1);
+                const cand = slides[activeIdx];
                 const arch = DISCOVERY_ARCHETYPES[cand.archetype];
                 const isPreviewing = previewId === cand.id;
                 const trustCol = trustColorForTier(cand.trustScore.tier);
+                const mcPct = cand.metrics.mcBeatBenchPct;
+                const mcCol = mcBeatColor(mcPct);
+                const mcWins =
+                  mcPct !== null && Number.isFinite(mcPct) && discoveryResult.mcPaths > 0
+                    ? Math.round((mcPct / 100) * discoveryResult.mcPaths)
+                    : null;
+
+                const back1Idx = slides.length >= 2 ? (activeIdx + 1) % slides.length : null;
+                const back2Idx = slides.length >= 3 ? (activeIdx + 2) % slides.length : null;
+                const back1 = back1Idx !== null ? slides[back1Idx] : null;
+                const back2 = back2Idx !== null ? slides[back2Idx] : null;
+
+                const goToSlide = (nextIdx: number) => {
+                  const wrapped = ((nextIdx % slides.length) + slides.length) % slides.length;
+                  setPodiumIndex((prev) => ({ ...prev, [id]: wrapped }));
+                };
+
+                const stepSlide = (delta: number) => {
+                  setPodiumIndex((prev) => {
+                    const cur = Math.min(prev[id] ?? 0, slides.length - 1);
+                    const wrapped = ((cur + delta) % slides.length + slides.length) % slides.length;
+                    return { ...prev, [id]: wrapped };
+                  });
+                };
+
+                // Reserve crisp bottom room for the peeking back-card tabs
+                const deckPadBottom = back2 ? 'pb-[46px]' : back1 ? 'pb-[24px]' : '';
+
                 return (
-                  <div
-                    key={id}
-                    className={`ql-surface rounded-[8px] p-3 flex flex-col gap-2 transition-colors ${
-                      isPreviewing ? 'border-[var(--ql-accent)]' : ''
-                    }`}
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--ql-text-muted)]">
-                          <Icon className="w-3 h-3 text-[var(--ql-accent)] shrink-0" />
-                          <span className="truncate">{label}</span>
-                        </div>
-                        <div className="text-[10px] text-[var(--ql-text-muted)] mt-0.5 truncate">{subtitle}</div>
-                      </div>
-                      <div
-                        className="text-[17px] font-semibold font-mono-id tabular-nums leading-none shrink-0"
-                        style={{ color: id === 'trust' ? trustCol : 'var(--ql-text)' }}
+                  <div key={id} className={`relative ${deckPadBottom} pr-1.5`}>
+                    {/* Furthest peeking tab (next + 2) */}
+                    {back2 && back2Idx !== null && (
+                      <button
+                        type="button"
+                        onClick={() => goToSlide(back2Idx)}
+                        title={`Switch to #${back2Idx + 1} (${rankLabel(back2Idx)}): ${back2.name}`}
+                        className="group absolute left-3 right-0 bottom-0 top-3 rounded-[8px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] flex flex-col justify-end px-2.5 pb-[3px] text-left transition-colors hover:border-[var(--ql-accent)] hover:bg-[var(--ql-raised)] cursor-pointer"
                       >
-                        {headline(cand)}
-                      </div>
-                    </div>
+                        <div className="flex items-center justify-between gap-2 text-[9.5px] leading-[16px] tabular-nums">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono-id font-semibold shrink-0" style={{ color: rankAccentColor(back2Idx) }}>
+                              #{back2Idx + 1}
+                            </span>
+                            <span className="text-[var(--ql-text-muted)] group-hover:text-[var(--ql-text)] truncate transition-colors">
+                              {back2.name}
+                            </span>
+                          </div>
+                          <span
+                            className="font-mono-id font-semibold shrink-0"
+                            style={{ color: mcBeatColor(back2.metrics.mcBeatBenchPct) }}
+                          >
+                            {fmtMcPct(back2.metrics.mcBeatBenchPct, 1)} MC
+                          </span>
+                        </div>
+                      </button>
+                    )}
 
-                    <button
-                      type="button"
-                      onClick={() => openPreview(cand)}
-                      className="text-left group min-w-0"
+                    {/* Middle peeking tab (next + 1) */}
+                    {back1 && back1Idx !== null && (
+                      <button
+                        type="button"
+                        onClick={() => goToSlide(back1Idx)}
+                        title={`Switch to #${back1Idx + 1} (${rankLabel(back1Idx)}): ${back1.name}`}
+                        className={`group absolute left-1.5 right-[3px] ${
+                          back2 ? 'bottom-[22px]' : 'bottom-0'
+                        } top-1.5 rounded-[8px] border border-[var(--ql-border)] bg-[var(--ql-raised)] flex flex-col justify-end px-2.5 pb-[3px] text-left transition-colors hover:border-[var(--ql-accent)] cursor-pointer`}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[9.5px] leading-[16px] tabular-nums">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span className="font-mono-id font-semibold shrink-0" style={{ color: rankAccentColor(back1Idx) }}>
+                              #{back1Idx + 1}
+                            </span>
+                            <span className="text-[var(--ql-text-secondary)] group-hover:text-[var(--ql-text)] truncate transition-colors">
+                              {back1.name}
+                            </span>
+                          </div>
+                          <span
+                            className="font-mono-id font-semibold shrink-0"
+                            style={{ color: mcBeatColor(back1.metrics.mcBeatBenchPct) }}
+                          >
+                            {fmtMcPct(back1.metrics.mcBeatBenchPct, 1)} MC
+                          </span>
+                        </div>
+                      </button>
+                    )}
+
+                    {/* Active foreground card */}
+                    <div
+                      className={`relative z-10 ql-surface rounded-[8px] p-3 flex flex-col gap-2.5 shadow-sm transition-colors ${
+                        isPreviewing ? 'border-[var(--ql-accent)]' : ''
+                      }`}
                     >
-                      <div className="flex items-center gap-1.5">
-                        <span
-                          className="w-1.5 h-1.5 rounded-full shrink-0"
-                          style={{ backgroundColor: ARCHETYPE_COLORS[cand.archetype] }}
-                        />
-                        <span className="text-[11.5px] font-semibold text-[var(--ql-text)] group-hover:text-[var(--ql-accent)] transition-colors truncate">
-                          {cand.name}
-                        </span>
-                      </div>
-                      <div className="text-[10px] font-mono-id text-[var(--ql-text-muted)] truncate mt-0.5">
-                        {arch.shortLabel} · {cand.quickTag}
-                      </div>
-                    </button>
-
-                    <div className="grid grid-cols-5 gap-1 pt-1.5 border-t border-[var(--ql-border-subtle)] text-[10px] tabular-nums">
-                      <div>
-                        <div className="text-[var(--ql-text-muted)]">CAGR</div>
-                        <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtPct(cand.metrics.cagr, 1)}</div>
-                      </div>
-                      <div>
-                        <div className="text-[var(--ql-text-muted)]">Shp</div>
-                        <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtRatio(cand.metrics.sharpe)}</div>
-                      </div>
-                      <div>
-                        <div className="text-[var(--ql-text-muted)]">DD</div>
-                        <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtPct(cand.metrics.maxDrawdown, 0)}</div>
-                      </div>
-                      <div title={`% of ${discoveryResult.mcPaths.toLocaleString()} paired Monte Carlo paths beating ${discoveryResult.benchmarkSymbol}`}>
-                        <div className="text-[var(--ql-text-muted)]">MC%</div>
-                        <div className="font-mono-id font-semibold" style={{ color: mcBeatColor(cand.metrics.mcBeatBenchPct) }}>
-                          {fmtMcPct(cand.metrics.mcBeatBenchPct, 0)}
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1 text-[10.5px] font-medium uppercase tracking-wider text-[var(--ql-text-muted)]">
+                            <Icon className="w-3 h-3 text-[var(--ql-accent)] shrink-0" />
+                            <span className="truncate">{label}</span>
+                          </div>
+                          <div className="text-[10px] text-[var(--ql-text-muted)] mt-0.5 truncate">{subtitle}</div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div
+                            className="text-[17px] font-semibold font-mono-id tabular-nums leading-none"
+                            style={{ color: id === 'trust' ? trustCol : 'var(--ql-text)' }}
+                          >
+                            {headline(cand)}
+                          </div>
                         </div>
                       </div>
-                      <div>
-                        <div className="text-[var(--ql-text-muted)]">Trust</div>
-                        <div className="font-mono-id font-semibold" style={{ color: trustCol }}>
-                          {cand.trustScore.score}
+
+                      {/* Strategy title + rank switcher */}
+                      <div className="flex items-start justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openPreview(cand)}
+                          className="text-left group min-w-0 flex-1"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className="text-[10px] font-mono-id font-bold shrink-0"
+                              style={{ color: rankAccentColor(activeIdx) }}
+                            >
+                              #{activeIdx + 1}
+                            </span>
+                            <span
+                              className="w-1.5 h-1.5 rounded-full shrink-0"
+                              style={{ backgroundColor: ARCHETYPE_COLORS[cand.archetype] }}
+                            />
+                            <span className="text-[11.5px] font-semibold text-[var(--ql-text)] group-hover:text-[var(--ql-accent)] transition-colors truncate">
+                              {cand.name}
+                            </span>
+                          </div>
+                          <div className="text-[10px] font-mono-id text-[var(--ql-text-muted)] truncate mt-0.5">
+                            {arch.shortLabel} · {cand.quickTag}
+                          </div>
+                        </button>
+
+                        {slides.length > 1 && (
+                          <div className="flex items-center gap-0.5 shrink-0 pt-0.5" role="group" aria-label={`${label} podium navigation`}>
+                            <button
+                              type="button"
+                              onClick={() => stepSlide(-1)}
+                              aria-label={`Previous ${label} place`}
+                              className="p-0.5 rounded-[4px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-accent)] transition-colors"
+                            >
+                              <ChevronLeft className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => stepSlide(1)}
+                              aria-label={`Next ${label} place`}
+                              className="p-0.5 rounded-[4px] border border-[var(--ql-border)] bg-[var(--ql-canvas)] text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)] hover:border-[var(--ql-accent)] transition-colors"
+                            >
+                              <ChevronRight className="w-3 h-3" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Featured Monte Carlo Beat-Benchmark strip */}
+                      <div
+                        className="rounded-[6px] border border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)] px-2.5 py-2 space-y-1.5"
+                        title={`Paired ${discoveryResult.mcHorizonYears}Y stationary block bootstrap (${discoveryResult.mcBlockMonths}-mo blocks, ${discoveryResult.mcPaths.toLocaleString()} runs) vs ${discoveryResult.benchmarkSymbol}`}
+                      >
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-[9.5px] font-medium uppercase tracking-wider text-[var(--ql-text-muted)]">
+                            Beats {discoveryResult.benchmarkSymbol} in MC
+                          </span>
+                          <div className="flex items-baseline gap-1.5 tabular-nums shrink-0">
+                            <span
+                              className="text-[14px] font-bold font-mono-id leading-none"
+                              style={{ color: mcCol }}
+                            >
+                              {fmtMcPct(mcPct, 1)}
+                            </span>
+                            {mcWins !== null && (
+                              <span className="text-[9.5px] font-mono-id text-[var(--ql-text-muted)]">
+                                {mcWins}/{discoveryResult.mcPaths}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-[var(--ql-raised)] overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${Math.max(0, Math.min(100, mcPct ?? 0))}%`,
+                              backgroundColor: mcCol,
+                            }}
+                          />
                         </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                      <div className="flex items-center gap-1">
-                        <button type="button" onClick={() => openPreview(cand)} className="ql-btn ql-btn-xs">
-                          Preview
-                        </button>
-                        <button type="button" onClick={() => saveDiscoveredCandidate(cand, 'compare')} className="ql-btn ql-btn-xs">
-                          Compare
-                        </button>
+                      {/* Core metric readout */}
+                      <div className="grid grid-cols-4 gap-1 pt-1 border-t border-[var(--ql-border-subtle)] text-[10px] tabular-nums">
+                        <div>
+                          <div className="text-[var(--ql-text-muted)]">CAGR</div>
+                          <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtPct(cand.metrics.cagr, 1)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[var(--ql-text-muted)]">Sharpe</div>
+                          <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtRatio(cand.metrics.sharpe)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[var(--ql-text-muted)]">Max DD</div>
+                          <div className="font-mono-id font-medium text-[var(--ql-text)]">{fmtPct(cand.metrics.maxDrawdown, 0)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[var(--ql-text-muted)]">Trust</div>
+                          <div className="font-mono-id font-semibold" style={{ color: trustCol }}>
+                            {cand.trustScore.score}
+                          </div>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1.5 text-[10.5px]">
-                        <button
-                          type="button"
-                          onClick={() => saveDiscoveredCandidate(cand, 'trust')}
-                          className="text-[var(--ql-accent)] hover:underline inline-flex items-center gap-0.5 font-medium"
-                        >
-                          Trust
-                          <ArrowUpRight className="w-2.5 h-2.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => saveDiscoveredCandidate(cand, 'builder')}
-                          className="text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)]"
-                          title="Open in Strategy Builder"
-                        >
-                          Build
-                        </button>
+
+                      {/* Actions */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <div className="flex items-center gap-1">
+                          <button type="button" onClick={() => openPreview(cand)} className="ql-btn ql-btn-xs">
+                            Preview
+                          </button>
+                          <button type="button" onClick={() => saveDiscoveredCandidate(cand, 'compare')} className="ql-btn ql-btn-xs">
+                            Compare
+                          </button>
+                        </div>
+                        <div className="flex items-center gap-1.5 text-[10.5px]">
+                          <button
+                            type="button"
+                            onClick={() => saveDiscoveredCandidate(cand, 'trust')}
+                            className="text-[var(--ql-accent)] hover:underline inline-flex items-center gap-0.5 font-medium"
+                          >
+                            Trust
+                            <ArrowUpRight className="w-2.5 h-2.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveDiscoveredCandidate(cand, 'builder')}
+                            className="text-[var(--ql-text-secondary)] hover:text-[var(--ql-text)]"
+                            title="Open in Strategy Builder"
+                          >
+                            Build
+                          </button>
+                        </div>
                       </div>
                     </div>
                   </div>

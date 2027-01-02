@@ -299,6 +299,8 @@ export interface DiscoveryChampions {
   lowest_turnover: DiscoveryCandidate | null;
 }
 
+export type DiscoveryPodiums = Record<DiscoveryObjective, DiscoveryCandidate[]>;
+
 export interface DiscoveryBatchStats {
   medianCagr: number | null;
   avgCagr: number | null;
@@ -323,6 +325,7 @@ export interface DiscoveryResult {
   mcBlockMonths: number;
   candidates: DiscoveryCandidate[];
   champions: DiscoveryChampions;
+  podiums: DiscoveryPodiums;
   stats: DiscoveryBatchStats;
   elapsedMs: number;
   generatedAt: string;
@@ -1427,6 +1430,14 @@ function buildDiscoveryMarketCache(
   const evalLen = Math.max(1, dates.length - evalStartIdx);
   const n = dates.length;
 
+  // Precompute point-in-time membership sets once per evaluation date (avoids O(symbols * dates) rebuilds)
+  const pitSetsByDate: Array<Set<string> | null> =
+    baseStrategy.pitMembership?.enabled && pitMembership
+      ? dates.map((d, t) =>
+          t >= evalStartIdx ? getPitMemberSetOnDate(pitMembership, baseStrategy.pitMembership!.index, d) : null
+        )
+      : [];
+
   const buildSymbol = (sym: string): FastSymbolData => {
     const inst = dataset.instruments[sym];
     const bars = rawBarsBySym.get(sym) ?? [];
@@ -1470,11 +1481,11 @@ function buildDiscoveryMarketCache(
       }
     }
 
-    if (baseStrategy.pitMembership?.enabled && pitMembership) {
+    if (pitSetsByDate.length > 0) {
       const symUp = sym.toUpperCase();
       for (let t = evalStartIdx; t < n; t++) {
-        const mset = getPitMemberSetOnDate(pitMembership, baseStrategy.pitMembership.index, dates[t]);
-        pitAllowed[t] = mset.has(symUp) ? 1 : 0;
+        const mset = pitSetsByDate[t];
+        pitAllowed[t] = mset && mset.has(symUp) ? 1 : 0;
       }
     }
 
@@ -2347,6 +2358,75 @@ function pickBest<T>(items: T[], scoreFn: (item: T) => number | null): T | null 
   return best;
 }
 
+function candidateSignature(c: DiscoveryCandidate): string {
+  return `${c.name}|${(c.metrics.cagr ?? 0).toFixed(4)}|${(c.metrics.sharpe ?? 0).toFixed(3)}|${c.metrics.maxDrawdown.toFixed(4)}`;
+}
+
+function pickTopDistinct(
+  items: DiscoveryCandidate[],
+  scoreFn: (item: DiscoveryCandidate) => number | null,
+  limit = 3,
+  pinnedFirst?: DiscoveryCandidate | null
+): DiscoveryCandidate[] {
+  const result: DiscoveryCandidate[] = [];
+  const seenIds = new Set<string>();
+  const seenSigs = new Set<string>();
+  if (pinnedFirst) {
+    result.push(pinnedFirst);
+    seenIds.add(pinnedFirst.id);
+    seenSigs.add(candidateSignature(pinnedFirst));
+  }
+  const scored: Array<{ item: DiscoveryCandidate; score: number }> = [];
+  for (const item of items) {
+    const s = scoreFn(item);
+    if (s === null || !Number.isFinite(s)) continue;
+    scored.push({ item, score: s });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  for (const { item } of scored) {
+    if (result.length >= limit) break;
+    if (seenIds.has(item.id)) continue;
+    const sig = candidateSignature(item);
+    if (seenSigs.has(sig)) continue;
+    seenIds.add(item.id);
+    seenSigs.add(sig);
+    result.push(item);
+  }
+  // If fewer than `limit` distinct signatures exist in the pool, backfill with distinct IDs
+  if (result.length < limit) {
+    for (const { item } of scored) {
+      if (result.length >= limit) break;
+      if (seenIds.has(item.id)) continue;
+      seenIds.add(item.id);
+      result.push(item);
+    }
+  }
+  return result;
+}
+
+const OBJECTIVE_SCORERS: Record<
+  DiscoveryObjective,
+  { activeOnly: boolean; score: (c: DiscoveryCandidate) => number | null }
+> = {
+  pure_return: { activeOnly: false, score: (c) => c.metrics.cagr },
+  sharpe: { activeOnly: false, score: (c) => c.metrics.sharpe },
+  trust: {
+    activeOnly: false,
+    score: (c) => c.trustScore.score * 1000 + ((c.trustScore.tStat ?? -5) + 5) * 10 + ((c.metrics.sharpe ?? -5) + 5),
+  },
+  least_drawdown: {
+    activeOnly: true,
+    score: (c) => c.metrics.maxDrawdown * 1000 + (c.metrics.cagr ?? 0),
+  },
+  calmar: { activeOnly: false, score: (c) => c.metrics.calmar },
+  sortino: { activeOnly: true, score: (c) => c.metrics.sortino },
+  tstat: { activeOnly: false, score: (c) => c.metrics.tStat },
+  lowest_turnover: {
+    activeOnly: true,
+    score: (c) => (c.metrics.annualTurnover !== null ? -c.metrics.annualTurnover : null),
+  },
+};
+
 /**
  * Hydrates a single DiscoveryCandidate with the exact full audit-grade BacktestRun
  * and evaluateTrustEvidence result.
@@ -2505,22 +2585,19 @@ export function runDiscoverySimulation(
     };
   });
 
-  // Identify 8 objective champions
+  // Identify 8 objective champions using shared objective scorers
   const findChampions = (pool: DiscoveryCandidate[]): DiscoveryChampions => {
     const ap = pool.filter((c) => (c.metrics.cagr ?? -1) > 0 && c.metrics.closedTradeCount >= 10);
     const active = ap.length > 0 ? ap : pool;
     return {
-      pure_return: pickBest(pool, (c) => c.metrics.cagr),
-      sharpe: pickBest(pool, (c) => c.metrics.sharpe),
-      trust: pickBest(
-        pool,
-        (c) => c.trustScore.score * 1000 + ((c.trustScore.tStat ?? -5) + 5) * 10 + ((c.metrics.sharpe ?? -5) + 5)
-      ),
-      least_drawdown: pickBest(active, (c) => c.metrics.maxDrawdown * 1000 + (c.metrics.cagr ?? 0)),
-      calmar: pickBest(pool, (c) => c.metrics.calmar),
-      sortino: pickBest(active, (c) => c.metrics.sortino),
-      tstat: pickBest(pool, (c) => c.metrics.tStat),
-      lowest_turnover: pickBest(active, (c) => (c.metrics.annualTurnover !== null ? -c.metrics.annualTurnover : null)),
+      pure_return: pickBest(pool, OBJECTIVE_SCORERS.pure_return.score),
+      sharpe: pickBest(pool, OBJECTIVE_SCORERS.sharpe.score),
+      trust: pickBest(pool, OBJECTIVE_SCORERS.trust.score),
+      least_drawdown: pickBest(active, OBJECTIVE_SCORERS.least_drawdown.score),
+      calmar: pickBest(pool, OBJECTIVE_SCORERS.calmar.score),
+      sortino: pickBest(active, OBJECTIVE_SCORERS.sortino.score),
+      tstat: pickBest(pool, OBJECTIVE_SCORERS.tstat.score),
+      lowest_turnover: pickBest(active, OBJECTIVE_SCORERS.lowest_turnover.score),
     };
   };
 
@@ -2574,6 +2651,20 @@ export function runDiscoverySimulation(
     }
   }
 
+  // Build 1st/2nd/3rd distinct podium decks for each objective, pinning champions[obj] as #1
+  const activePoolAll = candidates.filter((c) => (c.metrics.cagr ?? -1) > 0 && c.metrics.closedTradeCount >= 10);
+  const activeForPodium = activePoolAll.length > 0 ? activePoolAll : candidates;
+  const podiums: DiscoveryPodiums = {
+    pure_return: pickTopDistinct(candidates, OBJECTIVE_SCORERS.pure_return.score, 3, champions.pure_return),
+    sharpe: pickTopDistinct(candidates, OBJECTIVE_SCORERS.sharpe.score, 3, champions.sharpe),
+    trust: pickTopDistinct(candidates, OBJECTIVE_SCORERS.trust.score, 3, champions.trust),
+    least_drawdown: pickTopDistinct(activeForPodium, OBJECTIVE_SCORERS.least_drawdown.score, 3, champions.least_drawdown),
+    calmar: pickTopDistinct(candidates, OBJECTIVE_SCORERS.calmar.score, 3, champions.calmar),
+    sortino: pickTopDistinct(activeForPodium, OBJECTIVE_SCORERS.sortino.score, 3, champions.sortino),
+    tstat: pickTopDistinct(candidates, OBJECTIVE_SCORERS.tstat.score, 3, champions.tstat),
+    lowest_turnover: pickTopDistinct(activeForPodium, OBJECTIVE_SCORERS.lowest_turnover.score, 3, champions.lowest_turnover),
+  };
+
   // Batch summary stats
   const validCagrs = candidates.map((c) => c.metrics.cagr).filter((v): v is number => v !== null && Number.isFinite(v));
   const validSharpes = candidates.map((c) => c.metrics.sharpe).filter((v): v is number => v !== null && Number.isFinite(v));
@@ -2623,6 +2714,7 @@ export function runDiscoverySimulation(
     mcBlockMonths: mcPlan ? mcPlan.blockMonths : DEFAULT_DISCOVERY_MC_BLOCK_MONTHS,
     candidates,
     champions,
+    podiums,
     stats,
     elapsedMs: Math.round(t1 - t0),
     generatedAt: new Date().toISOString(),

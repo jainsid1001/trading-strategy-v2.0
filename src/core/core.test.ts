@@ -33,6 +33,12 @@ import {
   type PitMembershipFile,
 } from './membership';
 import { buildRealMarketDataset, type CompactMarketDatasetFile } from './realMarketData';
+import {
+  buildUsStocksDataset,
+  resolveStockBasketSymbols,
+  STOCK_BASKETS,
+  type CompactUsStocksFile,
+} from './stockUniverses';
 import { runMonteCarlo, runPairedBlockBootstrap } from './research';
 import { canonicalJson, syncHash } from './rng';
 import { generatePracticeDataset, generateScalableSyntheticUniverse } from './synthetic';
@@ -737,4 +743,97 @@ test('Strategy Discovery engine spans 12 archetypes, matches runBacktest parity,
   console.log(
     `MC sanity: pure_return=${champRet.metrics.mcBeatBenchPct!.toFixed(1)}% vs runMonteCarlo=${(refMc.ending.probBeatBenchmark * 100).toFixed(1)}% | median=${res.stats.medianMcBeatBenchPct!.toFixed(1)}% | best=${res.stats.bestMcBeatBenchPct!.toFixed(1)}%`
   );
+
+  // 6. Podium decks contain 3 distinct strategies for each objective, pinned to champions[obj] as #1
+  const objKeys = Object.keys(res.champions) as Array<keyof typeof res.champions>;
+  assert.equal(Object.keys(res.podiums).length, 8);
+  for (const key of objKeys) {
+    const deck = res.podiums[key];
+    assert.equal(deck.length, 3, `Expected 3 podium slides for ${key}, got ${deck.length}`);
+    assert.equal(deck[0].id, res.champions[key]!.id, `Expected podium[0] === champion for ${key}`);
+    assert.equal(new Set(deck.map((d) => d.id)).size, 3, `Expected 3 distinct IDs in podium for ${key}`);
+    for (const d of deck) {
+      assert.ok(
+        d.metrics.mcBeatBenchPct !== null &&
+          Number.isFinite(d.metrics.mcBeatBenchPct) &&
+          d.metrics.mcBeatBenchPct >= 0 &&
+          d.metrics.mcBeatBenchPct <= 100,
+        `Invalid podium mcBeatBenchPct for ${key}/${d.id}`
+      );
+    }
+  }
+  assert.ok((res.podiums.pure_return[0].metrics.cagr ?? -1) >= (res.podiums.pure_return[1].metrics.cagr ?? -1));
+  assert.ok((res.podiums.pure_return[1].metrics.cagr ?? -1) >= (res.podiums.pure_return[2].metrics.cagr ?? -1));
+  assert.ok((res.podiums.sharpe[0].metrics.sharpe ?? -1) >= (res.podiums.sharpe[1].metrics.sharpe ?? -1));
+  assert.ok((res.podiums.sharpe[1].metrics.sharpe ?? -1) >= (res.podiums.sharpe[2].metrics.sharpe ?? -1));
+  assert.ok(res.podiums.least_drawdown[0].metrics.maxDrawdown >= res.podiums.least_drawdown[1].metrics.maxDrawdown);
+  assert.ok(res.podiums.least_drawdown[1].metrics.maxDrawdown >= res.podiums.least_drawdown[2].metrics.maxDrawdown);
+  assert.ok(res.podiums.trust[0].trustScore.score >= res.podiums.trust[1].trustScore.score);
+  assert.ok(res.podiums.trust[1].trustScore.score >= res.podiums.trust[2].trustScore.score);
+});
+
+test('US Large-Cap individual stock panel (120 real equities) powers Strategy Discovery with accounting & boundary integrity', () => {
+  const raw = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'public/data/us_stocks_1995_2016.json'), 'utf8')
+  ) as CompactUsStocksFile;
+  const ds = buildUsStocksDataset(raw);
+
+  assert.equal(ds.meta.provider, 'Yahoo Finance');
+  assert.equal(ds.meta.adjustmentConvention, 'split_adjusted');
+  assert.equal(ds.meta.readiness, 'limited');
+  assert.ok(ds.meta.warnings.some((w) => w.toLowerCase().includes('survivorship')));
+  assert.ok(ds.meta.endDate <= HISTORICAL_POOL_END);
+
+  const equities = Object.values(ds.instruments).filter((i) => i.assetClass === 'equity');
+  assert.ok(equities.length >= 100, `Expected >=100 real individual equities, got ${equities.length}`);
+  assert.ok(ds.instruments.SPY && ds.instruments.SHY, 'Expected SPY benchmark and SHY defensive proxy');
+
+  // Spot-check OHLC invariants & holdout boundary across all instruments
+  for (const inst of Object.values(ds.instruments)) {
+    for (const b of inst.bars) {
+      assert.ok(b.date >= HISTORICAL_POOL_START && b.date <= HISTORICAL_POOL_END, `Out-of-bounds date ${b.date} for ${inst.symbol}`);
+      assert.ok(b.high >= b.low && b.high >= b.open && b.high >= b.close, `Bad high for ${inst.symbol} ${b.date}`);
+      assert.ok(b.low <= b.open && b.low <= b.close && b.close > 0, `Bad low/close for ${inst.symbol} ${b.date}`);
+    }
+  }
+
+  // Every sector basket excludes SPY/SHY and returns valid equities
+  for (const basket of STOCK_BASKETS) {
+    const syms = resolveStockBasketSymbols(ds, basket.id);
+    assert.ok(syms.length >= 5, `Basket ${basket.id} too small: ${syms.length}`);
+    assert.ok(!syms.includes('SPY') && !syms.includes('SHY'), `Basket ${basket.id} must not include ETFs`);
+  }
+
+  // Full 1,000-sim Strategy Discovery on ALL 120 real individual stocks
+  const allSyms = resolveStockBasketSymbols(ds, 'all');
+  const stockBase = {
+    ...createRealMarketMomentumStrategy(),
+    id: 'test_us_stocks_base',
+    name: 'US Large-Cap Stocks',
+    universe: allSyms,
+    benchmarkSymbol: 'SPY',
+    defensiveSymbol: 'SHY',
+    dateRange: { start: '2005-01-03', end: HISTORICAL_POOL_END },
+  };
+
+  const t0 = performance.now();
+  const res = runDiscoverySimulation(stockBase, ds, {
+    candidateCount: 1000,
+    seed: 2027,
+    costBpsOverride: null,
+    minHoldings: 2,
+    maxHoldings: 8,
+  });
+  const elapsed = performance.now() - t0;
+  console.log(
+    `1000-sim US Stocks (${allSyms.length} tickers) completed in ${(elapsed / 1000).toFixed(2)}s | top CAGR=${((res.champions.pure_return!.metrics.cagr ?? 0) * 100).toFixed(1)}% (${res.champions.pure_return!.metrics.mcBeatBenchPct!.toFixed(1)}% MC)`
+  );
+  assert.ok(elapsed < 45000, `Individual stock discovery too slow: ${(elapsed / 1000).toFixed(2)}s`);
+  assert.equal(res.candidates.length, 1000);
+  for (const ch of Object.values(res.champions)) {
+    assert.ok(ch !== null && ch.hydrated && ch.run !== null && ch.run.accounting.passed);
+    assert.ok(!ch.strategy.universe.includes('SPY') && !ch.strategy.universe.includes('SHY'));
+  }
+  assert.equal(res.podiums.pure_return.length, 3);
+  assert.equal(res.podiums.sharpe.length, 3);
 });
