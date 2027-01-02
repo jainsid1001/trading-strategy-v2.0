@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, Plus, X } from 'lucide-react';
+import { ArrowUpRight, Check, Plus, ShieldCheck, X } from 'lucide-react';
+import type { TrustScoreSummary } from '../core/checks';
 import { buildRunProfile } from '../core/compare';
 import { fmtCurrency, fmtPct, fmtRatio } from '../core/format';
 import type { BacktestRun } from '../core/types';
@@ -8,10 +9,12 @@ interface StrategyPreviewDrawerProps {
   run: BacktestRun | null;
   accentColor?: string;
   baselineRun?: BacktestRun | null;
+  trustScore?: TrustScoreSummary | null;
   isSelectedForCompare: boolean;
   canAddToCompare: boolean;
   onToggleCompare: () => void;
   onOpenOverview: () => void;
+  onOpenTrust: () => void;
   onClose: () => void;
 }
 
@@ -25,10 +28,12 @@ export function StrategyPreviewDrawer({
   run,
   accentColor = 'var(--ql-accent)',
   baselineRun = null,
+  trustScore = null,
   isSelectedForCompare,
   canAddToCompare,
   onToggleCompare,
   onOpenOverview,
+  onOpenTrust,
   onClose,
 }: StrategyPreviewDrawerProps) {
   const [diffsOnly, setDiffsOnly] = useState(false);
@@ -135,6 +140,54 @@ export function StrategyPreviewDrawer({
           </div>
         </div>
 
+        {/* Trust score bar */}
+        {trustScore && (() => {
+          const trustColor =
+            trustScore.tier === 'Strong'
+              ? 'var(--ql-positive)'
+              : trustScore.tier === 'Moderate'
+              ? 'var(--ql-accent)'
+              : trustScore.tier === 'Weak' || trustScore.tier === 'Critical'
+              ? 'var(--ql-negative)'
+              : 'var(--ql-caution)';
+          return (
+            <div className="rounded-[6px] border border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)] px-3 py-2 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: trustColor }} />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-medium text-[var(--ql-text)] tabular-nums">
+                    Trust Score:{' '}
+                    <span className="font-semibold" style={{ color: trustColor }}>
+                      {trustScore.score} / 100
+                    </span>{' '}
+                    <span className="text-[var(--ql-text-muted)] font-normal">
+                      · {trustScore.tier}
+                      {trustScore.penalties.length > 0 ? ` (${trustScore.penalties.length} flags)` : ''}
+                    </span>
+                  </div>
+                  <div className="h-1 w-36 rounded-full bg-[var(--ql-raised)] overflow-hidden mt-1">
+                    <div
+                      className="h-full rounded-full"
+                      style={{
+                        width: `${trustScore.score}%`,
+                        backgroundColor: trustColor,
+                      }}
+                    />
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenTrust}
+                className="text-[11px] font-medium text-[var(--ql-accent)] hover:underline whitespace-nowrap shrink-0 inline-flex items-center gap-0.5"
+              >
+                Can I Trust This?
+                <ArrowUpRight className="w-3 h-3" />
+              </button>
+            </div>
+          );
+        })()}
+
         {/* Diff toggle vs baseline */}
         {compareBase && (
           <div className="flex items-center justify-between gap-2 border-b border-[var(--ql-border-subtle)] pb-2.5">
@@ -228,6 +281,14 @@ export function StrategyPreviewDrawer({
               Add to compare
             </>
           )}
+        </button>
+        <button
+          type="button"
+          onClick={onOpenTrust}
+          className="ql-btn ql-btn-sm ql-btn-secondary justify-center gap-1.5 shrink-0"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          Trust
         </button>
         <button
           type="button"

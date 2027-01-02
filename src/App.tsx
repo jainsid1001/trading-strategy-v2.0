@@ -8,6 +8,7 @@ import { Sidebar } from './components/Sidebar';
 import { AppProvider, useApp } from './store/AppContext';
 import { AnalyticsView } from './views/AnalyticsView';
 import { CompareView } from './views/CompareView';
+import { DiscoveryView } from './views/DiscoveryView';
 import { LibraryView } from './views/LibraryView';
 import { OverviewView } from './views/OverviewView';
 import { ResearchView } from './views/ResearchView';
@@ -35,6 +36,8 @@ function WorkstationShell() {
         return <OverviewView />;
       case 'builder':
         return <StrategyBuilderView />;
+      case 'discovery':
+        return <DiscoveryView />;
       case 'compare':
         return <CompareView />;
       case 'trust':

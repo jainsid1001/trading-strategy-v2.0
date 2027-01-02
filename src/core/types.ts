@@ -3,6 +3,7 @@ export type WorkspaceId = 'practice' | 'research' | 'results' | 'locked' | 'forw
 export type NavRoute =
   | 'overview'
   | 'builder'
+  | 'discovery'
   | 'compare'
   | 'trust'
   | 'performance'

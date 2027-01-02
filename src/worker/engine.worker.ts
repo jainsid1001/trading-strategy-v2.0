@@ -1,7 +1,18 @@
+import { runDiscoverySimulation, type DiscoveryConfig } from '../core/discovery';
 import { runBacktest } from '../core/engine';
 import type { PitMembershipFile } from '../core/membership';
 import { runBoundedGridSearch, runMonteCarlo, runStressSuite } from '../core/research';
-import type { BacktestRun, Dataset, MonteCarloConfig, RunType, StrategyDefinition } from '../core/types';
+import type {
+  BacktestRun,
+  Dataset,
+  EngineCheckResult,
+  ForwardTestRecord,
+  MonteCarloConfig,
+  ResearchBudgets,
+  ResearchLedgerEntry,
+  RunType,
+  StrategyDefinition,
+} from '../core/types';
 
 export type WorkerRequest =
   | {
@@ -35,6 +46,18 @@ export type WorkerRequest =
       kind: 'montecarlo';
       run: BacktestRun;
       config: MonteCarloConfig;
+    }
+  | {
+      id: string;
+      kind: 'discovery';
+      baseStrategy: StrategyDefinition;
+      dataset: Dataset;
+      config: DiscoveryConfig;
+      pitMembership?: PitMembershipFile;
+      engineChecks?: EngineCheckResult[] | null;
+      ledger?: ResearchLedgerEntry[];
+      budgets?: ResearchBudgets;
+      forwardTests?: ForwardTestRecord[];
     }
   | {
       id: string;
@@ -90,6 +113,17 @@ self.onmessage = (event: MessageEvent<WorkerRequest>) => {
         (pct) => post({ id: msg.id, kind: 'progress', pct, stage: 'Simulating paired bootstrap paths' }),
         shouldCancel
       );
+      post({ id: msg.id, kind: 'result', data: result });
+    } else if (msg.kind === 'discovery') {
+      const result = runDiscoverySimulation(msg.baseStrategy, msg.dataset, msg.config, {
+        pitMembership: msg.pitMembership,
+        engineChecks: msg.engineChecks,
+        ledger: msg.ledger,
+        budgets: msg.budgets,
+        forwardTests: msg.forwardTests,
+        onProgress: (pct, stage) => post({ id: msg.id, kind: 'progress', pct, stage }),
+        shouldCancel,
+      });
       post({ id: msg.id, kind: 'result', data: result });
     }
   } catch (err) {

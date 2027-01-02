@@ -14,6 +14,13 @@ import {
   PROTECTED_POOL_START,
 } from './constants';
 import { escapeCsvCell, parseCsvToRows, validateAndBuildDatasetFromRows } from './data';
+import {
+  ALL_DISCOVERY_ARCHETYPES,
+  debugRunFastKernel,
+  generateDiscoveryCandidates,
+  runDiscoverySimulation,
+  sortDiscoveryCandidates,
+} from './discovery';
 import { computeStrategyCacheKey, runBacktest } from './engine';
 import { evaluateIndicatorAt, INDICATOR_LIST } from './indicators';
 import { buildParsedResultFromGemini, diffStrategies, parseEnglishStrategy } from './parser';
@@ -553,4 +560,181 @@ test('Comparison profile, quick tag, and 8-category diff matrix accurately highl
   assert.equal(benchRow?.differs, false);
 
   assert.equal(escapeTooltipHtml('<script>"x"&y</script>'), '&lt;script&gt;&quot;x&quot;&amp;y&lt;/script&gt;');
+});
+
+test('Harsh trust score (0-100) enforces penalties, t-stat hurdle, and strict caps', () => {
+  const dsPractice = generatePracticeDataset(PRACTICE_SEED);
+  const runPractice = runBacktest(createPracticeExampleStrategy(), dsPractice);
+  const trustPractice = evaluateTrustEvidence(runPractice, dsPractice, null, [], DEFAULT_RESEARCH_BUDGETS, []);
+  assert.equal(trustPractice.trustScore.maxScore, 100);
+  assert.ok(trustPractice.trustScore.score <= 20, `Expected synthetic run capped <= 20, got ${trustPractice.trustScore.score}`);
+  assert.equal(trustPractice.trustScore.tier, 'System Check');
+  assert.ok(trustPractice.trustScore.cappedReason);
+
+  const filePath = path.resolve(process.cwd(), 'public', 'data', 'market_data_1995_2016.json');
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CompactMarketDatasetFile;
+  const dsReal = buildRealMarketDataset(raw);
+  const runReal = runBacktest(createRealMarketMomentumStrategy(), dsReal, { runType: 'variant' });
+
+  const trustNoChecks = evaluateTrustEvidence(runReal, dsReal, null, [], DEFAULT_RESEARCH_BUDGETS, []);
+  const checks = runAllEngineChecks();
+  const trustWithChecks = evaluateTrustEvidence(runReal, dsReal, checks, [], DEFAULT_RESEARCH_BUDGETS, []);
+
+  const pillarSum = trustNoChecks.trustScore.breakdown.reduce((a, b) => a + b.earned, 0);
+  assert.equal(trustNoChecks.trustScore.rawSubtotal, pillarSum);
+  const penaltySum = trustNoChecks.trustScore.penalties.reduce((a, b) => a + b.points, 0);
+  assert.equal(trustNoChecks.trustScore.totalPenalties, penaltySum);
+  assert.ok(trustNoChecks.trustScore.totalPenalties < 0, 'Expected active harsh deductions on backtest-only run');
+  assert.equal(
+    trustNoChecks.trustScore.preCapScore,
+    Math.max(0, Math.min(100, pillarSum + penaltySum))
+  );
+  // Backtest-only without forward proof must be harshly capped <= 49.
+  assert.ok(trustWithChecks.trustScore.score <= 49, `Expected backtest-only score <= 49, got ${trustWithChecks.trustScore.score}`);
+  assert.equal(trustWithChecks.trustScore.rawSubtotal - trustNoChecks.trustScore.rawSubtotal, 5);
+
+  // Zero-cost assumption incurs an even harsher penalty.
+  const zeroCostStrat = {
+    ...createRealMarketMomentumStrategy(),
+    execution: { ...createRealMarketMomentumStrategy().execution, allInBpsPerSide: 0 },
+  };
+  const zeroCostRun = runBacktest(zeroCostStrat, dsReal, { runType: 'variant' });
+  const trustZeroCost = evaluateTrustEvidence(zeroCostRun, dsReal, checks, [], DEFAULT_RESEARCH_BUDGETS, []);
+  assert.ok(
+    trustZeroCost.trustScore.penalties.some((p) => p.id === 'pen_zero_cost'),
+    'Expected zero-cost penalty flag'
+  );
+  assert.ok(trustZeroCost.trustScore.score <= trustWithChecks.trustScore.score);
+
+  const brokenRun = { ...runReal, accounting: { ...runReal.accounting, passed: false } };
+  const trustBroken = evaluateTrustEvidence(brokenRun, dsReal, checks, [], DEFAULT_RESEARCH_BUDGETS, []);
+  assert.ok(trustBroken.trustScore.score <= 10, `Expected broken run capped <= 10, got ${trustBroken.trustScore.score}`);
+  assert.equal(trustBroken.trustScore.tier, 'Critical');
+});
+
+test('Strategy Discovery engine spans 12 archetypes, matches runBacktest parity, and runs ~1,000 sims quickly', () => {
+  const filePath = path.resolve(process.cwd(), 'public', 'data', 'market_data_1995_2016.json');
+  const raw = JSON.parse(fs.readFileSync(filePath, 'utf8')) as CompactMarketDatasetFile;
+  const dsReal = buildRealMarketDataset(raw);
+  const base = createRealMarketMomentumStrategy();
+
+  // 1. Determinism & all 12 archetypes round-robin
+  const smallCfg = { candidateCount: 16, seed: 4242, costBpsOverride: 10 };
+  const specs1 = generateDiscoveryCandidates(base, smallCfg);
+  const specs2 = generateDiscoveryCandidates(base, smallCfg);
+  assert.equal(specs1.length, 16);
+  assert.deepEqual(
+    specs1.map((s) => s.strategy.name),
+    specs2.map((s) => s.strategy.name)
+  );
+  assert.equal(new Set(specs1.map((s) => s.archetype)).size, ALL_DISCOVERY_ARCHETYPES.length);
+  assert.ok(specs1.every((s) => s.strategy.execution.allInBpsPerSide === 10));
+
+  // 2. Fast-kernel parity vs real runBacktest on a representative sample
+  for (const sample of specs1.slice(0, 6)) {
+    const fast = debugRunFastKernel(sample.strategy, dsReal);
+    const full = runBacktest(sample.strategy, dsReal, { runType: 'simulation' });
+    assert.equal(full.accounting.passed, true, `Accounting failed for ${sample.strategy.name}`);
+    const cagrDiff = Math.abs((fast.cagr ?? 0) - (full.metrics.cagr ?? 0));
+    const ddDiff = Math.abs(fast.maxDrawdown - full.metrics.maxDrawdown);
+    assert.ok(
+      cagrDiff < 0.005,
+      `Fast kernel CAGR drift ${(cagrDiff * 100).toFixed(2)}pp on ${sample.strategy.name} (fast=${((fast.cagr ?? 0)*100).toFixed(2)}% vs full=${((full.metrics.cagr ?? 0)*100).toFixed(2)}%)`
+    );
+    assert.ok(
+      ddDiff < 0.015,
+      `Fast kernel MaxDD drift ${(ddDiff * 100).toFixed(2)}pp on ${sample.strategy.name}`
+    );
+  }
+
+  // 3. Respects search constraints (frequencies, holdings range, cost, risk mode)
+  const constrained = generateDiscoveryCandidates(base, {
+    candidateCount: 40,
+    seed: 99,
+    costBpsOverride: 20,
+    includeArchetypes: ['momentum', 'dual_mom'],
+    frequencies: ['quarterly', 'annual'],
+    minHoldings: 2,
+    maxHoldings: 4,
+    riskMode: 'none',
+    fallbackMode: 'cash',
+  });
+  assert.equal(constrained.length, 40);
+  assert.ok(constrained.every((s) => s.archetype === 'momentum' || s.archetype === 'dual_mom'));
+  assert.ok(constrained.every((s) => s.strategy.schedule.frequency === 'quarterly' || s.strategy.schedule.frequency === 'annual'));
+  assert.ok(constrained.every((s) => s.strategy.portfolio.maxHoldings >= 2 && s.strategy.portfolio.maxHoldings <= 4));
+  assert.ok(constrained.every((s) => s.strategy.risk.trailingStopPct === null && s.strategy.risk.stopLossPct === null));
+  assert.ok(constrained.every((s) => s.strategy.portfolio.otherwiseAction === 'cash'));
+
+  // 4. Full 1,000-simulation sweep completes fast and hydrates all 8 champions via real runBacktest
+  const t0 = performance.now();
+  const res = runDiscoverySimulation(base, dsReal, {
+    candidateCount: 1000,
+    seed: 2027,
+    costBpsOverride: null,
+  });
+  const elapsed = performance.now() - t0;
+  console.log(`1000-sim discovery completed in ${(elapsed / 1000).toFixed(2)}s (${res.candidates.length} unique candidates)`);
+  assert.ok(res.candidates.length >= 900, `Expected ~1000 unique candidates, got ${res.candidates.length}`);
+  assert.ok(elapsed < 15000, `1000-sim sweep took too long: ${(elapsed / 1000).toFixed(2)}s`);
+
+  const champs = Object.values(res.champions);
+  assert.equal(champs.length, 8);
+  for (const ch of champs) {
+    assert.ok(ch !== null);
+    assert.equal(ch!.hydrated, true);
+    assert.ok(ch!.run !== null && ch!.run!.accounting.passed);
+  }
+
+  const byCagr = sortDiscoveryCandidates(res.candidates, 'pure_return');
+  assert.equal(byCagr[0].id, res.champions.pure_return!.id);
+  const bySharpe = sortDiscoveryCandidates(res.candidates, 'sharpe');
+  assert.equal(bySharpe[0].id, res.champions.sharpe!.id);
+  const byTrust = sortDiscoveryCandidates(res.candidates, 'trust');
+  assert.equal(byTrust[0].id, res.champions.trust!.id);
+  const bySortino = sortDiscoveryCandidates(res.candidates, 'sortino');
+  assert.ok(bySortino.length === res.candidates.length);
+  assert.ok(res.stats.familyCounts.length === ALL_DISCOVERY_ARCHETYPES.length);
+
+  // 5. Paired Monte Carlo beat-benchmark % computed for every candidate
+  assert.equal(res.mcPaths, 500);
+  assert.equal(res.mcHorizonYears, 10);
+  assert.equal(res.mcBlockMonths, 3);
+  for (const c of res.candidates) {
+    assert.ok(
+      c.metrics.mcBeatBenchPct !== null &&
+        Number.isFinite(c.metrics.mcBeatBenchPct) &&
+        c.metrics.mcBeatBenchPct >= 0 &&
+        c.metrics.mcBeatBenchPct <= 100,
+      `Invalid mcBeatBenchPct for ${c.id}: ${c.metrics.mcBeatBenchPct}`
+    );
+  }
+  assert.ok(res.stats.medianMcBeatBenchPct !== null && res.stats.bestMcBeatBenchPct !== null);
+  const byMc = sortDiscoveryCandidates(res.candidates, 'mc_beat_bench');
+  assert.ok((byMc[0].metrics.mcBeatBenchPct ?? 0) >= (byMc[byMc.length - 1].metrics.mcBeatBenchPct ?? 0));
+  assert.equal(byMc[0].metrics.mcBeatBenchPct, res.stats.bestMcBeatBenchPct);
+
+  // Sanity check vs research.ts runMonteCarlo (same seed offset + stationary 3-mo blocks)
+  const champRet = res.champions.pure_return!;
+  const refMc = runMonteCarlo(champRet.run!, {
+    paths: 500,
+    horizonYears: 10,
+    method: 'stationary',
+    blockLength: 63,
+    excessRetentionPct: 100,
+    inflationPct: 0,
+    annualContribution: 0,
+    annualWithdrawal: 0,
+    initialCapital: champRet.strategy.execution.initialCapital,
+    targetWealth: champRet.strategy.execution.initialCapital * 2,
+    seed: 2027 + 7919,
+  });
+  const mcDeltaPp = Math.abs((champRet.metrics.mcBeatBenchPct ?? 0) - refMc.ending.probBeatBenchmark * 100);
+  assert.ok(
+    mcDeltaPp <= 6,
+    `Expected MC beat % near runMonteCarlo (${(refMc.ending.probBeatBenchmark * 100).toFixed(1)}% vs ${(champRet.metrics.mcBeatBenchPct ?? 0).toFixed(1)}%, diff=${mcDeltaPp.toFixed(1)}pp)`
+  );
+  console.log(
+    `MC sanity: pure_return=${champRet.metrics.mcBeatBenchPct!.toFixed(1)}% vs runMonteCarlo=${(refMc.ending.probBeatBenchmark * 100).toFixed(1)}% | median=${res.stats.medianMcBeatBenchPct!.toFixed(1)}% | best=${res.stats.bestMcBeatBenchPct!.toFixed(1)}%`
+  );
 });

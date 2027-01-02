@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { EChartsOption } from 'echarts';
-import { Check, PanelRightOpen } from 'lucide-react';
+import { ArrowUpRight, Check, PanelRightOpen, ShieldCheck } from 'lucide-react';
+import { evaluateTrustEvidence, type TrustScoreSummary } from '../core/checks';
 import {
   buildComparisonMatrix,
   escapeTooltipHtml,
@@ -68,7 +69,19 @@ const METRIC_GROUPS: MetricGroupDef[] = [
 ];
 
 export function CompareView() {
-  const { workspaceRuns, compareRunIds, toggleCompareRun, resolvedTheme, selectRun, setRoute } = useApp();
+  const {
+    workspaceRuns,
+    compareRunIds,
+    toggleCompareRun,
+    resolvedTheme,
+    selectRun,
+    setRoute,
+    datasets,
+    engineChecks,
+    ledger,
+    budgets,
+    forwardTests,
+  } = useApp();
   const [diffsOnly, setDiffsOnly] = useState(false);
   const [previewRunId, setPreviewRunId] = useState<string | null>(null);
 
@@ -80,6 +93,16 @@ export function CompareView() {
     [compareRunIds, workspaceRuns]
   );
 
+  const trustScoresByRunId = useMemo(() => {
+    const map = new Map<string, TrustScoreSummary>();
+    for (const run of workspaceRuns) {
+      const ds = datasets.find((d) => d.meta.id === run.provenance.datasetId) ?? null;
+      const ev = evaluateTrustEvidence(run, ds, engineChecks, ledger, budgets, forwardTests);
+      map.set(run.id, ev.trustScore);
+    }
+    return map;
+  }, [workspaceRuns, datasets, engineChecks, ledger, budgets, forwardTests]);
+
   const previewRun = useMemo(
     () => (previewRunId ? workspaceRuns.find((r) => r.id === previewRunId) ?? null : null),
     [previewRunId, workspaceRuns]
@@ -88,6 +111,11 @@ export function CompareView() {
   const previewIdx = previewRun ? compareRunIds.indexOf(previewRun.id) : -1;
   const previewColor = previewIdx >= 0 ? `var(${SERIES_VARS[previewIdx % 4]})` : 'var(--ql-accent)';
   const baselineRun = selected[0] ?? null;
+
+  const openTrustForRun = (runId: string) => {
+    selectRun(runId);
+    setRoute('trust');
+  };
 
   const mixedVersions = useMemo(() => {
     if (selected.length < 2) return false;
@@ -308,8 +336,27 @@ export function CompareView() {
                     </div>
                     <div className="flex items-center justify-between gap-2 text-[10px] font-mono-id text-[var(--ql-text-muted)]">
                       <span className="truncate">{tag}</span>
-                      <span className="shrink-0">
-                        {r.provenance.startDate.slice(0, 4)}–{r.provenance.endDate.slice(0, 4)}
+                      <span className="shrink-0 inline-flex items-center gap-1.5">
+                        {trustScoresByRunId.has(r.id) && (() => {
+                          const ts = trustScoresByRunId.get(r.id)!;
+                          const badgeColor =
+                            ts.tier === 'Strong'
+                              ? 'var(--ql-positive)'
+                              : ts.tier === 'Moderate'
+                              ? 'var(--ql-accent)'
+                              : ts.tier === 'Weak' || ts.tier === 'Critical'
+                              ? 'var(--ql-negative)'
+                              : 'var(--ql-caution)';
+                          return (
+                            <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: badgeColor }}>
+                              <ShieldCheck className="w-2.5 h-2.5" />
+                              {ts.score}/100
+                            </span>
+                          );
+                        })()}
+                        <span>
+                          {r.provenance.startDate.slice(0, 4)}–{r.provenance.endDate.slice(0, 4)}
+                        </span>
                       </span>
                     </div>
                   </button>
@@ -388,6 +435,48 @@ export function CompareView() {
                 {METRIC_GROUPS.map((group) => (
                   <GroupRows key={group.title} group={group} selected={selected} />
                 ))}
+                <tr className="border-b border-[var(--ql-border-subtle)] bg-[var(--ql-canvas)]/50">
+                  <td className="px-4 py-2.5 text-[var(--ql-text-secondary)]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ql-text)]">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[var(--ql-accent)]" />
+                      Trust Score
+                    </span>
+                  </td>
+                  {selected.map((r) => {
+                    const ts = trustScoresByRunId.get(r.id);
+                    const scoreColor = !ts
+                      ? 'var(--ql-text)'
+                      : ts.tier === 'Strong'
+                      ? 'var(--ql-positive)'
+                      : ts.tier === 'Moderate'
+                      ? 'var(--ql-accent)'
+                      : ts.tier === 'Weak' || ts.tier === 'Critical'
+                      ? 'var(--ql-negative)'
+                      : 'var(--ql-caution)';
+                    return (
+                      <td key={r.id} className="px-4 py-2.5 text-right">
+                        <div className="flex flex-col items-end gap-0.5">
+                          <span className="font-semibold font-mono-id" style={{ color: scoreColor }}>
+                            {ts ? `${ts.score} / 100` : '—'}
+                            {ts && (
+                              <span className="ml-1.5 text-[10px] font-normal font-sans text-[var(--ql-text-muted)]">
+                                {ts.tier}
+                              </span>
+                            )}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openTrustForRun(r.id)}
+                            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-[var(--ql-accent)] hover:underline"
+                          >
+                            Can I Trust This?
+                            <ArrowUpRight className="w-3 h-3" />
+                          </button>
+                        </div>
+                      </td>
+                    );
+                  })}
+                </tr>
               </tbody>
             </table>
           </div>
@@ -468,6 +557,7 @@ export function CompareView() {
         run={previewRun}
         accentColor={previewColor}
         baselineRun={baselineRun}
+        trustScore={previewRun ? trustScoresByRunId.get(previewRun.id) ?? null : null}
         isSelectedForCompare={previewRun ? compareRunIds.includes(previewRun.id) : false}
         canAddToCompare={compareRunIds.length < 4}
         onToggleCompare={() => previewRun && toggleCompareRun(previewRun.id)}
@@ -475,6 +565,10 @@ export function CompareView() {
           if (!previewRun) return;
           selectRun(previewRun.id);
           setRoute('overview');
+        }}
+        onOpenTrust={() => {
+          if (!previewRun) return;
+          openTrustForRun(previewRun.id);
         }}
         onClose={() => setPreviewRunId(null)}
       />

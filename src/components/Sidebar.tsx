@@ -5,6 +5,7 @@ import {
   Briefcase,
   CalendarRange,
   CheckSquare,
+  Compass,
   Database,
   Dices,
   FileSpreadsheet,
@@ -40,6 +41,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItem[] }> = [
     items: [
       { route: 'overview', label: 'Overview', Icon: LayoutDashboard },
       { route: 'builder', label: 'Strategy Builder', Icon: Sliders },
+      { route: 'discovery', label: 'Strategy Discovery', Icon: Compass },
       { route: 'compare', label: 'Compare', Icon: GitCompare },
       { route: 'trust', label: 'Can I Trust This?', Icon: ShieldCheck },
     ],

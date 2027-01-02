@@ -34,6 +34,11 @@ import type {
   StressScenarioRow,
   WorkspaceId,
 } from '../core/types';
+import type {
+  DiscoveryCandidate,
+  DiscoveryConfig,
+  DiscoveryResult,
+} from '../core/discovery';
 import type { GridSearchCell } from '../core/research';
 import * as db from '../storage/db';
 import type { WorkerResponse } from '../worker/engine.worker';
@@ -111,6 +116,13 @@ interface AppContextValue {
   runStressJob: (run: BacktestRun) => Promise<{ rows: StressScenarioRow[]; breakEvenBps: number | null } | null>;
   runGridJob: (run: BacktestRun, holdings: number[], lookbacks: number[]) => Promise<GridSearchCell[] | null>;
   runMonteCarloJob: (run: BacktestRun, config: MonteCarloConfig) => Promise<MonteCarloResult | null>;
+  discoveryResult: DiscoveryResult | null;
+  runDiscoveryJob: (config: DiscoveryConfig) => Promise<DiscoveryResult | null>;
+  hydrateDiscoveredCandidate: (candidate: DiscoveryCandidate) => Promise<DiscoveryCandidate>;
+  saveDiscoveredCandidate: (
+    candidate: DiscoveryCandidate,
+    navigateTo?: 'compare' | 'trust' | 'builder' | 'overview'
+  ) => Promise<void>;
 
   // Audit / Engine checks
   engineChecks: EngineCheckResult[] | null;
@@ -192,6 +204,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [engineChecksRanAt, setEngineChecksRanAt] = useState<string | null>(null);
 
   const [activeJob, setActiveJob] = useState<ActiveJob | null>(null);
+  const [discoveryResult, setDiscoveryResult] = useState<DiscoveryResult | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [inspector, setInspectorState] = useState<InspectorState>({ tab: 'rule' });
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -943,6 +956,175 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [dispatchWorker]
   );
 
+  const runDiscoveryJob = useCallback(
+    async (config: DiscoveryConfig) => {
+      setRunError(null);
+      const baseStrat = draftStrategy ?? activeStrategy;
+      if (!baseStrat || baseStrat.universe.length === 0) {
+        showToast('Select a strategy with a valid universe before running discovery.', 'error');
+        return null;
+      }
+      const ds = activeDataset ?? datasets.find((d) => d.meta.workspace === baseStrat.workspace) ?? null;
+      if (!ds) {
+        showToast('No market dataset is currently loaded for this workspace.', 'error');
+        return null;
+      }
+      const pitData = baseStrat.pitMembership?.enabled ? await loadPitMembership() : undefined;
+      const { runDiscoverySimulation } = await import('../core/discovery');
+      try {
+        const result = await dispatchWorker<DiscoveryResult>(
+          `Discovering strategies (${config.candidateCount} sims)`,
+          {
+            kind: 'discovery',
+            baseStrategy: baseStrat,
+            dataset: ds,
+            config,
+            pitMembership: pitData,
+            engineChecks,
+            ledger,
+            budgets,
+            forwardTests,
+          },
+          () =>
+            runDiscoverySimulation(baseStrat, ds, config, {
+              pitMembership: pitData,
+              engineChecks,
+              ledger,
+              budgets,
+              forwardTests,
+            })
+        );
+        if (result) {
+          setDiscoveryResult(result);
+          showToast(
+            `Evaluated ${result.candidates.length} strategies in ${(result.elapsedMs / 1000).toFixed(1)}s.`,
+            'success'
+          );
+        }
+        return result;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Discovery simulation failed.';
+        setRunError(msg);
+        showToast(msg, 'error');
+        return null;
+      }
+    },
+    [
+      draftStrategy,
+      activeStrategy,
+      activeDataset,
+      datasets,
+      dispatchWorker,
+      engineChecks,
+      ledger,
+      budgets,
+      forwardTests,
+      showToast,
+    ]
+  );
+
+  const hydrateDiscoveredCandidate = useCallback(
+    async (candidate: DiscoveryCandidate): Promise<DiscoveryCandidate> => {
+      if (candidate.hydrated && candidate.run) return candidate;
+      const ds =
+        (discoveryResult ? datasets.find((d) => d.meta.id === discoveryResult.datasetId) : null) ??
+        activeDataset ??
+        datasets.find((d) => d.meta.workspace === candidate.strategy.workspace) ??
+        null;
+      if (!ds) {
+        showToast('Market dataset is unavailable to verify this strategy.', 'error');
+        return candidate;
+      }
+      const pitData = candidate.strategy.pitMembership?.enabled ? await loadPitMembership() : undefined;
+      const { hydrateDiscoveryCandidate } = await import('../core/discovery');
+      const hydrated = hydrateDiscoveryCandidate(candidate, ds, {
+        pitMembership: pitData,
+        engineChecks,
+        ledger,
+        budgets,
+        forwardTests,
+        mcSeed: discoveryResult?.config.seed,
+        mcPaths: discoveryResult?.mcPaths || undefined,
+      });
+      setDiscoveryResult((prev) => {
+        if (!prev) return prev;
+        const nextCandidates = prev.candidates.map((c) => (c.id === hydrated.id ? hydrated : c));
+        const nextChampions = { ...prev.champions };
+        (Object.keys(nextChampions) as Array<keyof typeof nextChampions>).forEach((k) => {
+          if (nextChampions[k]?.id === hydrated.id) nextChampions[k] = hydrated;
+        });
+        return { ...prev, candidates: nextCandidates, champions: nextChampions };
+      });
+      return hydrated;
+    },
+    [discoveryResult, datasets, activeDataset, engineChecks, ledger, budgets, forwardTests, showToast]
+  );
+
+  const saveDiscoveredCandidate = useCallback(
+    async (
+      rawCandidate: DiscoveryCandidate,
+      navigateTo?: 'compare' | 'trust' | 'builder' | 'overview'
+    ) => {
+      const candidate =
+        rawCandidate.hydrated && rawCandidate.run
+          ? rawCandidate
+          : await hydrateDiscoveredCandidate(rawCandidate);
+      const run = candidate.run;
+      if (!run) {
+        showToast('Could not run full verification for this candidate.', 'error');
+        return;
+      }
+      const strat = candidate.strategy;
+      const alreadyStrat = strategies.some((s) => s.id === strat.id);
+      if (!alreadyStrat) {
+        await db.putStrategy(strat);
+        setStrategies((prev) => [strat, ...prev]);
+      }
+      const alreadyRun = runs.some((r) => r.id === run.id);
+      if (!alreadyRun) {
+        await db.putRun(run);
+        setRuns((prev) => [run, ...prev]);
+        if (strat.workspace === 'research') {
+          await addLedgerEntry({
+            workspace: 'research',
+            kind: 'run',
+            title: `Saved discovered ${run.name}`,
+            detail: `Auto-discovery (${candidate.archetype}), Trust ${candidate.trustScore.score}/100, FP ${run.provenance.resultFingerprint.slice(0, 8)}`,
+            familyId: strat.familyId,
+            runId: run.id,
+            configHash: run.provenance.cacheKey,
+            outcomeViewed: true,
+          });
+        }
+      }
+      setCompareRunIds((prev) => {
+        if (prev.includes(run.id)) return prev;
+        return [run.id, ...prev.filter((id) => id !== run.id)].slice(0, 4);
+      });
+      if (navigateTo === 'builder') {
+        setActiveStrategyId(strat.id);
+        setDraftStrategy(strat);
+        setEnglishDraftState(strat.englishText);
+        setActiveRunId(run.id);
+        setRoute('builder');
+      } else if (navigateTo === 'trust') {
+        setActiveStrategyId(strat.id);
+        setActiveRunId(run.id);
+        setRoute('trust');
+      } else if (navigateTo === 'overview') {
+        setActiveStrategyId(strat.id);
+        setActiveRunId(run.id);
+        setRoute('overview');
+      } else if (navigateTo === 'compare') {
+        setRoute('compare');
+      }
+      if (!alreadyRun) {
+        showToast(`Saved "${run.name}" and added to comparison.`, 'success');
+      }
+    },
+    [hydrateDiscoveredCandidate, strategies, runs, addLedgerEntry, setRoute, showToast]
+  );
+
   const selectRun = useCallback((id: string) => {
     setActiveRunId(id);
   }, []);
@@ -1087,6 +1269,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     runStressJob,
     runGridJob,
     runMonteCarloJob,
+    discoveryResult,
+    runDiscoveryJob,
+    hydrateDiscoveredCandidate,
+    saveDiscoveredCandidate,
     engineChecks,
     engineChecksRanAt,
     triggerEngineChecks,
